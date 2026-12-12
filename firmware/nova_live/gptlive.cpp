@@ -2,8 +2,8 @@
 #include "b64.h"
 #include "resample.h"
 #include "psbuf.h"
+#include "psjson.h"
 #include "config.h"
-#include "src/ArduinoJson-v7.4.2.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -120,6 +120,12 @@ bool typeStarts(const char *ty, size_t tyLen, const char *prefix) {
   return tyLen >= n && memcmp(ty, prefix, n) == 0;
 }
 
+// Bu bağlantının ses biçimi (2.9.8): normalde GPTLIVE_AUDIO_RATE; kötü ağ kipinde 16 kHz (ağda 2/3'ü kadar veri).
+// Biçim oturum açılırken bildirilir, oturum içinde değişmez: değiştirmek yeniden bağlanmayı gerektirir.
+int sesHizi = GPTLIVE_AUDIO_RATE;
+void setLowRate(bool on) { sesHizi = on ? 16000 : GPTLIVE_AUDIO_RATE; }
+bool lowRate() { return sesHizi == 16000 && GPTLIVE_AUDIO_RATE != 16000; }
+
 // 16 kHz biçim: base64'ü çözer, 24 kHz'e çevirip verir. Parçalar eşit boyda verilir (100 ms'lik ses
 // 50+50 ms): link.cpp her parçanın seviyesine bakıp sessizlik mi konuşma mı diye karar veriyor, birkaç
 // ms'lik artık parçanın seviyesi gürültülü olur.
@@ -158,7 +164,7 @@ size_t decodeAudio16(const char *d, size_t dLen, ModelSink &sink) {
 
 // base64 sesi JSON ağacı kurmadan, parça parça çözer.
 size_t decodeAudio(const char *d, size_t dLen, ModelSink &sink) {
-  if (GPTLIVE_AUDIO_RATE == 16000) return decodeAudio16(d, dLen, sink);
+  if (sesHizi == 16000) return decodeAudio16(d, dLen, sink);
   uint8_t *buf = psLazy(audioBuf, 3072 + 8);
   if (!buf) return 0;
   const char *end = d + dLen;
@@ -179,7 +185,7 @@ size_t decodeAudio(const char *d, size_t dLen, ModelSink &sink) {
 }
 
 JsonDocument &filterDoc() {
-  static JsonDocument f;
+  static JsonDocument f(psJsonAlloc());
   static bool ready = false;
   if (!ready) {
     ready = true;
@@ -213,7 +219,7 @@ JsonDocument &filterDoc() {
 }
 
 size_t appendEvent(char *out, size_t cap, const char *type, const char *eventId, const char *delegationId, const char *content) {
-  JsonDocument d;
+  JsonDocument d(psJsonAlloc());
   d["type"] = type;
   d["event_id"] = eventId;
   if (delegationId && *delegationId) d["delegation_id"] = delegationId;
@@ -244,7 +250,7 @@ void reset() {
 size_t buildSetup(char *out, size_t cap, const ModelConfig &c) {
   // Sığmazsa geçmişin en eski satırları bırakılır.
   for (int skip = 0; skip <= (c.historyCount > 0 ? c.historyCount : 0); skip++) {
-    JsonDocument d;
+    JsonDocument d(psJsonAlloc());
     d["type"] = "session.start";
     d["event_id"] = "baslat";
     JsonObject s = d["session"].to<JsonObject>();
@@ -253,7 +259,7 @@ size_t buildSetup(char *out, size_t cap, const ModelConfig &c) {
     JsonObject a = s["audio"].to<JsonObject>();
     // Giriş ve çıkış aynı biçimde, mono 16 bit. 16 kHz: ağda 24 kHz'in 2/3'ü kadar veri (2.8.8).
     a["format"]["type"] = "audio/pcm";
-    a["format"]["rate"] = GPTLIVE_AUDIO_RATE;
+    a["format"]["rate"] = sesHizi;
     if (c.level <= 2 && c.voice && *c.voice) a["output"]["voice"] = c.voice;
     if (c.level <= 1 && c.history && c.historyCount > skip) {
       JsonArray in = s["input"].to<JsonArray>();
@@ -280,7 +286,7 @@ size_t buildSetup(char *out, size_t cap, const ModelConfig &c) {
         }
         if (c.toolsJson && *c.toolsJson) {
           // Cihaz araçları (function): sabit JSON metninden kopyalanır
-          JsonDocument td;
+          JsonDocument td(psJsonAlloc());
           if (!deserializeJson(td, c.toolsJson) && td.is<JsonArray>()) {
             if (tools.isNull()) tools = r["tools"].to<JsonArray>();
             for (JsonVariant t : td.as<JsonArray>()) tools.add(t);
@@ -304,7 +310,7 @@ size_t buildSetup(char *out, size_t cap, const ModelConfig &c) {
 size_t buildAudio(char *out, size_t cap, const int16_t *pcm16k, size_t samples) {
   static const char PRE[] = "{\"type\":\"session.input_audio.append\",\"audio\":\"";
   static const char POST[] = "\"}";
-  if (GPTLIVE_AUDIO_RATE == 16000) {                       // mikrofon zaten 16 kHz: olduğu gibi gider
+  if (sesHizi == 16000) {                                   // mikrofon zaten 16 kHz: olduğu gibi gider
     size_t bytes = samples * 2;
     size_t need = sizeof(PRE) - 1 + 4 * ((bytes + 2) / 3) + sizeof(POST) - 1;
     if (need + 1 > cap) return 0;
@@ -348,7 +354,7 @@ size_t buildInterrupt(char *out, size_t cap, int part, uint32_t) {
 // Aracın sonucu: function_call_output öğesi. Ardından buildContinue (response.create) gelmeli;
 // yalnızca öğeyi eklemek arka modeli devam ettirmez (devretme kılavuzu).
 size_t buildToolResult(char *out, size_t cap, const char *callId, const char *output) {
-  JsonDocument d;
+  JsonDocument d(psJsonAlloc());
   char id[24];
   snprintf(id, sizeof(id), "arac_%u", (unsigned)++eventSeq);
   d["type"] = "response.item.create";
@@ -412,7 +418,7 @@ bool handle(const char *msg, size_t len, ModelSink &sink) {
     return true;
   }
 
-  JsonDocument doc;
+  JsonDocument doc(psJsonAlloc());
   DeserializationError err = deserializeJson(doc, msg, len, DeserializationOption::Filter(filterDoc()),
                                              DeserializationOption::NestingLimit(24));
   if (err) {
@@ -542,7 +548,7 @@ const Provider *provider() {
   static const Provider P = {
     "gptlive", "GPT-Live", 3, false, true, true,
     pPath, pHeaders, reset, buildSetup, buildAudio, buildText, pMicPause, buildInterrupt, handle, buildClose, buildPending,
-    buildToolResult, buildContinue, buildNote,
+    buildToolResult, buildContinue, buildNote, setLowRate, lowRate,
   };
   return &P;
 }

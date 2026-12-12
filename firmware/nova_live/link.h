@@ -31,6 +31,11 @@ struct LinkHooks {
   // wakeArm(true) motoru kurar (uykuya geçince), wakeArm(false) kaldırır (uyanırken: iç RAM bağlantıya kalsın).
   bool (*wakeArm)(bool on) = nullptr;
   bool (*wakeFeed)(const int16_t *pcm, size_t n) = nullptr;
+  // Uyandırma örneği kaydı (2.9.31). idleAudio: uykudaki her mikrofon parçası, uyandırma motoruna giden
+  // haliyle (yükseltilmiş); heard: motor bu parçada sözü duydu mu. wakeCountOnly true dönerken duyulan söz
+  // oturum açmaz, yalnızca sayılır (kayıt sürüyor). nullptr: yok.
+  void (*idleAudio)(const int16_t *pcm, size_t n, bool heard) = nullptr;
+  bool (*wakeCountOnly)() = nullptr;
   // Oturum hazır olunca çalınan kısa ses ("şimdi konuşabilirsin"); süresini (ms) döner. Bu süre boyunca
   // mikrofon modele verilmez. nullptr: ses yok.
   uint32_t (*readyChime)() = nullptr;
@@ -59,6 +64,13 @@ struct LinkHooks {
 
 bool linkBegin(WsTransport *t, const LinkHooks &hooks);
 void linkLoop();                  // ağ görevinden sürekli çağrılır
+// Taşıma katmanını değiştirir (Aşama 3; tasima.h). nullptr: WebSocket'e döner. Önceki taşımayı döner;
+// oturum sürerken değiştirmez ve nullptr döner. Ağ görevinden çağrılmalı. Bugün masaüstü testi kullanıyor; WebRTC Aşama 4'te.
+class Tasima;
+Tasima *linkTasimaKullan(Tasima *t);
+// Başka görevden güvenli taşıma seçimi: bir sonraki uykuda (LINK_IDLE) uygulanır; nullptr = WebSocket (2.9.26).
+void linkTasimaIste(Tasima *t);
+const char *linkTasimaAdi();
 
 // Aşağıdakiler başka görevden çağrılabilir
 void linkSetNetUp(bool up);
@@ -67,6 +79,9 @@ void linkButton();                // uykudaysa uyandırır, konuşuyorsa sözün
 void linkWake();
 void linkSleep();
 void linkSay(const char *text);   // yazılı soru: mikrofon olmadan bağlantıyı denemek için
+// Modele giden sesin son çağrıdan beri en yüksek tepesi (yankı silme ve kapıdan sonra; 0 = sessizlik ya da
+// kapı kapalı). Ekranın konuşma görünümü kullanır; okuyunca sıfırlanır (2.9.15).
+uint16_t linkModeleGiden();
 // Cihazdan Nova'ya not (zamanlayıcı çaldı gibi): Nova bunu kullanıcıya söyler. Uykudaysa oturum açılır.
 void linkNotify(const char *text);
 void linkSetVerbose(bool on);
@@ -88,6 +103,8 @@ LinkState linkState();
 const char *linkStateName();
 uint32_t linkBackendSince();       // arka modele soru devredildiyse o an (millis), değilse 0
 void linkPrintStats();
+// Nova'nın sözünün kesildiği ya da kendi sesinin yazıya döküldüğü olay sayısı (2.9.11; teşhis kaydını dondurmak için)
+uint32_t linkOlaySayaci();
 
 const char *linkProviderName();   // "OpenAI (GPT-Live)"
 const char *linkModelName();

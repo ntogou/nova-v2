@@ -40,6 +40,7 @@ class WsClient {
   // Ping yollar ve pong gelince gidiş-dönüş süresini (rtt) ölçer. Önceki ping 10 sn'dir cevapsızsa kayıp sayılır.
   bool ping();
   bool pingPending() const { return pingSentAt_ != 0; }
+  uint32_t pingAge() const { return pingSentAt_ && now_ ? now_() - pingSentAt_ : 0; }   // cevapsız pingin yaşı (ms)
 
   // Alma: 1 = tam bir mesaj hazır (msg/msgLen), 0 = henüz yok, -1 = kapandı.
   int poll();

@@ -1,0 +1,12 @@
+# WebRTC kütüphanelerinin sabit değişkenleri iç RAM yerine PSRAM'e. Yalnızca NOVA_RTC=1 ve
+# CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY açıkken eklenir (main/CMakeLists.txt). esp_peer'in DTLS sertifika
+# önbelleği (2 x 2 KB) ve SRTP tabloları; ikisi de DMA ya da kesmede kullanılmıyor.
+[mapping:nova_rtc_psram]
+archive: libesp_peer.a
+entries:
+  * (extram_bss)
+
+[mapping:nova_srtp_psram]
+archive: libesp_libsrtp.a
+entries:
+  * (extram_bss)

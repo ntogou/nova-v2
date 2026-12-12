@@ -5,8 +5,13 @@
 #include "notcikar.h"
 #include "gundem.h"
 #include "agistek.h"
+#include "isiolcer.h"
+#include "sestarzi.h"
+#include "sozkesme.h"
+#include "utf8kopya.h"
 #include "config.h"
 #include "src/ArduinoJson-v7.4.2.h"
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -211,8 +216,21 @@ int main() {
     CHECK(havaCoz(J, strlen(J), "Ankara", oz, sizeof(oz)), "hava cozulmedi");
     printf("%s\n", oz);
     CHECK(has(oz, "Ankara, saat 14:30") && has(oz, "şu an 19°C (hissedilen 18), parçalı bulutlu, nem %61, rüzgâr 12 km/sa.") &&
-          has(oz, "Bugün: 14–22°C, parçalı bulutlu, yağış ihtimali %10.") && has(oz, "Yarın: 15–20°C, yağmurlu, yağış ihtimali %70.") &&
-          has(oz, "Salı: 14–23°C, açık"), "hava ozeti");
+          has(oz, "Bugün: 14–22°C, en kötü hâli parçalı bulutlu, yağış ihtimali %10.") &&
+          has(oz, "Yarın: 15–20°C, en kötü hâli yağmurlu, yağış ihtimali %70.") && has(oz, "Salı: 14–23°C, en kötü hâli açık") &&
+          has(oz, "(Günlük durum o günün en kötü hâli, bütün gün öyle demek değil; şimdiki hava \"şu an\" kısmında.)"), "hava ozeti");
+    // 22 Kasım kaydı: şu an açık, gün "kapalı" (günün en kötüsü). Özet bugünü "kapalı" diye vermemeli.
+    const char *J2 = "{\"current\":{\"time\":\"2026-11-22T15:30\",\"temperature_2m\":17.0,\"apparent_temperature\":16.0,"
+                     "\"relative_humidity_2m\":55,\"weather_code\":1,\"wind_speed_10m\":8},\"daily\":{\"time\":[\"2026-11-22\"],"
+                     "\"weather_code\":[3],\"temperature_2m_max\":[18],\"temperature_2m_min\":[10]}}";
+    char oz3[700];
+    CHECK(havaCoz(J2, strlen(J2), "Ankara", oz3, sizeof(oz3)), "hava 2 cozulmedi");
+    CHECK(has(oz3, "şu an 17°C (hissedilen 16), çoğunlukla açık") && has(oz3, "Bugün: 10–18°C, en kötü hâli kapalı.") &&
+          !has(oz3, "Bugün: 10–18°C, kapalı"), "bugun celiskili: %s", oz3);
+    // Kısa tamponda not sığmazsa özet yine geçerli, not yarım kalmaz
+    char oz2[300];
+    CHECK(havaCoz(J, strlen(J), "Ankara", oz2, sizeof(oz2)) && !has(oz2, "(Günlük durum o gün"),
+          "not kisa tamponda");
     CHECK(!havaCoz("{\"hata\":1}", 11, "x", oz, sizeof(oz)), "bozuk cevap kabul edildi");
     havaSakla("ozet", 1000);
     char hy[100];
@@ -380,6 +398,135 @@ int main() {
     CHECK(gundemVakti() == s0810, "vakit");
     gundemSakla("", s0810);
     CHECK(gundemVakti() == 0, "bos metin vakit sifirlamadi");
+  }
+
+  printf("== ısı ölçer: BTHome v2, pvvx, ATC1441 yayınları çözülür; stok ve şifreli tanınır (2.9.4)\n");
+  {
+    const uint8_t mac[6] = {0xC3, 0xB2, 0xA1, 0x38, 0xC1, 0xA4};     // NimBLE sırası (ilk bayt en az anlamlı)
+    // pvvx BTHome v2: bayraklar, servis verisi (paket no, pil %90, 21,64 °C, %55,32, 3,004 V), ad
+    const uint8_t bth[] = {0x02, 0x01, 0x06, 0x11, 0x16, 0xD2, 0xFC, 0x40, 0x00, 0x7F, 0x01, 0x5A, 0x02, 0x74, 0x08,
+                           0x03, 0x9C, 0x15, 0x0C, 0xBC, 0x0B, 0x0B, 0x09, 'A', 'T', 'C', '_', 'A', '1', 'B', '2', 'C', '3'};
+    IsiOkuma o;
+    const char *d = nullptr;
+    CHECK(isiolcerCoz(bth, sizeof(bth), mac, -71, o, &d), "bthome okunmadi");
+    CHECK(o.var && fabsf(o.sicaklik - 21.64f) < 0.001f && fabsf(o.nem - 55.32f) < 0.001f, "bthome %f %f", o.sicaklik, o.nem);
+    CHECK(o.pil == 90 && o.pilMv == 3004 && o.rssi == -71 && !strcmp(o.bicim, "BTHome v2"), "bthome pil %d %d", o.pil, o.pilMv);
+    CHECK(o.mac[0] == 0xA4 && o.mac[5] == 0xC3, "mac sirasi");
+    char y[96];
+    isiolcerYazi(o, y, sizeof(y));
+    CHECK(!strcmp(y, "21.6°C, nem %55, ölçer pili %90 (3.00 V)"), "yazi '%s'", y);
+    // BTHome parça parça: önce sıcaklık, sonra nem (aynı okumada birleşir)
+    const uint8_t p1[] = {0x09, 0x16, 0xD2, 0xFC, 0x40, 0x00, 0x01, 0x02, 0x10, 0x09};
+    const uint8_t p2[] = {0x09, 0x16, 0xD2, 0xFC, 0x40, 0x00, 0x02, 0x03, 0x88, 0x13};
+    IsiOkuma b;
+    CHECK(isiolcerCoz(p1, sizeof(p1), mac, -60, b, &d) && !b.var, "yalniz sicaklikla tam sayildi");
+    CHECK(isiolcerCoz(p2, sizeof(p2), mac, -60, b, &d) && b.var && fabsf(b.sicaklik - 23.2f) < 0.01f &&
+          fabsf(b.nem - 50.0f) < 0.01f, "parcali %d %f %f", b.var, b.sicaklik, b.nem);
+    // şifreli BTHome: okunmaz, sebebi söylenir
+    const uint8_t enc[] = {0x0B, 0x16, 0xD2, 0xFC, 0x41, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88};
+    IsiOkuma e; d = nullptr;
+    CHECK(!isiolcerCoz(enc, sizeof(enc), mac, -60, e, &d) && d && !strcmp(d, "şifreli"), "sifreli tanınmadi");
+    // pvvx custom (UUID 0x181A, 15 bayt)
+    const uint8_t pv[] = {0x12, 0x16, 0x1A, 0x18, 0xC3, 0xB2, 0xA1, 0x38, 0xC1, 0xA4, 0x74, 0x08, 0x9C, 0x15, 0xBC, 0x0B, 0x5A, 0x01, 0x00};
+    IsiOkuma v;
+    CHECK(isiolcerCoz(pv, sizeof(pv), mac, -65, v, &d) && v.var && fabsf(v.sicaklik - 21.64f) < 0.001f && v.pil == 90 &&
+          v.pilMv == 3004 && !strcmp(v.bicim, "pvvx"), "pvvx %f %d", v.sicaklik, v.pil);
+    // ATC1441 (UUID 0x181A, 13 bayt, büyük uçlu)
+    const uint8_t at[] = {0x10, 0x16, 0x1A, 0x18, 0xA4, 0xC1, 0x38, 0xA1, 0xB2, 0xC3, 0x00, 0xD8, 0x37, 0x5A, 0x0B, 0xBC, 0x07};
+    IsiOkuma a;
+    CHECK(isiolcerCoz(at, sizeof(at), mac, -65, a, &d) && a.var && fabsf(a.sicaklik - 21.6f) < 0.001f && a.nem == 55 &&
+          a.pilMv == 3004 && !strcmp(a.bicim, "ATC1441"), "atc %f %f %d", a.sicaklik, a.nem, a.pilMv);
+    // eksi sıcaklık (BTHome, -5,25 °C)
+    const uint8_t ek[] = {0x07, 0x16, 0xD2, 0xFC, 0x40, 0x02, 0xF2, 0xFD, 0x06, 0x16, 0xD2, 0xFC, 0x40, 0x2E, 0x28};
+    IsiOkuma k;
+    CHECK(isiolcerCoz(ek, sizeof(ek), mac, -65, k, &d) && k.var && fabsf(k.sicaklik + 5.26f) < 0.001f && k.nem == 40,
+          "eksi %f %f", k.sicaklik, k.nem);
+    // Xiaomi'nin kendi yazılımı: tanınır, okunmaz
+    const uint8_t mi[] = {0x02, 0x01, 0x06, 0x15, 0x16, 0x95, 0xFE, 0x58, 0x58, 0x5B, 0x05, 0x01, 0xC3, 0xB2, 0xA1, 0x38, 0xC1,
+                          0xA4, 0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE};
+    IsiOkuma m; d = nullptr;
+    CHECK(!isiolcerCoz(mi, sizeof(mi), mac, -70, m, &d) && d && !strcmp(d, "stok"), "stok tanınmadi");
+    // bozuk paketler: çökmez, okumaz
+    const uint8_t boz1[] = {0x1F, 0x16, 0xD2, 0xFC, 0x40, 0x02};
+    const uint8_t boz2[] = {0x05, 0x16, 0xD2, 0xFC, 0x40, 0x02};          // sıcaklığın yarısı yok
+    const uint8_t boz3[] = {0x07, 0x16, 0xD2, 0xFC, 0x40, 0x53, 0x02, 0x10};   // boyu bilinmeyen nesne: dur
+    IsiOkuma z; d = nullptr;
+    CHECK(!isiolcerCoz(boz1, sizeof(boz1), mac, 0, z, &d) && !isiolcerCoz(boz2, sizeof(boz2), mac, 0, z, &d) &&
+          !isiolcerCoz(boz3, sizeof(boz3), mac, 0, z, &d) && !d && !z.var, "bozuk paket okundu");
+    CHECK(!isiolcerCoz(bth, 0, mac, 0, z, &d), "bos paket");
+  }
+
+  printf("== araya girme: onay sesi mi, gerçek söz mü (2.9.7)\n");
+  {
+    const char *onay[] = {"hı hı", "Hı hı.", "evet", "Evet evet", "tamam tamam", "Mm-hmm", "yeah", "ok", "Aynen.", "hmm",
+                          "Hıhı", "", "  , . ", "peki", "Doğru", "anladım", "Okay"};
+    for (const char *t : onay) CHECK(!sozkesme::gercekSoz(t), "onay gercek soz sayildi: '%s'", t);
+    const char *gercek[] = {"dur", "Neye", "Bunları", "aynen öyle", "dur bir saniye", "hı hı ama", "Stop", "bekle",
+                            "Sineğe diyorum", "Tamam. Mm-hmm ama bekle", "evet de", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"};
+    for (const char *t : gercek) CHECK(sozkesme::gercekSoz(t), "gercek soz onay sayildi: '%s'", t);
+    CHECK(!sozkesme::gercekSoz(nullptr), "bos isaretci");
+  }
+
+  printf("== konuşma tarzı: panel değerleri ve talimat satırı (2.9.5)\n");
+  {
+    char k[24], t[256];
+    hafiza::katla("Hızlı", k, sizeof(k));
+    CHECK(sestarzi::hizCoz(k) == sestarzi::YUKSEK, "hizli: '%s'", k);
+    hafiza::katla("YAVAŞ", k, sizeof(k));
+    CHECK(sestarzi::hizCoz(k) == sestarzi::DUSUK, "yavas: '%s'", k);
+    hafiza::katla("Canlı", k, sizeof(k));
+    CHECK(sestarzi::enerjiCoz(k) == sestarzi::YUKSEK, "canli: '%s'", k);
+    CHECK(sestarzi::hizCoz("slow") == 0 && sestarzi::hizCoz("normal") == 1 && sestarzi::hizCoz("fast") == 2, "hiz ingilizce");
+    CHECK(sestarzi::enerjiCoz("calm") == 0 && sestarzi::enerjiCoz("lively") == 2, "enerji ingilizce");
+    CHECK(sestarzi::hizCoz("turbo") == -1 && sestarzi::enerjiCoz("") == -1, "taninmayan deger");
+    CHECK(!sestarzi::gecerli(-1) && !sestarzi::gecerli(3) && sestarzi::gecerli(1), "gecerli");
+    CHECK(sestarzi::talimat(1, 1, t, sizeof(t)) == 0 && t[0] == 0, "ikisi normalken satir eklendi: %s", t);
+    size_t n = sestarzi::talimat(0, 2, t, sizeof(t));
+    CHECK(n == strlen(t) && !strncmp(t, "\n\nKonuşma tarzı", 17) && strstr(t, "yavaş") && strstr(t, "enerjik") && t[n - 1] != ' ',
+          "yavas+canli: '%s'", t);
+    n = sestarzi::talimat(2, 1, t, sizeof(t));
+    CHECK(n && strstr(t, "hızlı") && !strstr(t, "Sesin"), "yalniz hiz: '%s'", t);
+    CHECK(sestarzi::talimat(0, 0, t, 40) == 0 && t[0] == 0, "kucuk tamponda yarim satir kaldi");
+  }
+
+  printf("== harf sınırında kopyalama ve ekleme (2.9.9, inceleme C1/B2)\n");
+  {
+    char b[8];
+    CHECK(utf8Kopyala(b, sizeof(b), "abc") == 3 && !strcmp(b, "abc"), "kisa yazi");
+    CHECK(utf8Kopyala(b, sizeof(b), "şşşş") == 6 && !strcmp(b, "şşş"), "iki baytlik harf ortadan bolundu: '%s'", b);
+    CHECK(utf8Kopyala(b, sizeof(b), "aşşşş") == 7 && !strcmp(b, "aşşş"), "sinirda tam harf: '%s'", b);
+    CHECK(utf8Kopyala(b, sizeof(b), "ab€€") == 5 && !strcmp(b, "ab€"), "uc baytlik harf: '%s'", b);
+    CHECK(utf8Kopyala(b, sizeof(b), nullptr) == 0 && b[0] == 0, "bos isaretci");
+    CHECK(utf8Kopyala(b, 1, "abc") == 0 && b[0] == 0, "tek baytlik tampon");
+    char e[16] = "";
+    utf8Ekle(e, sizeof(e), "\n", "çay");
+    CHECK(!strcmp(e, "çay"), "bos tampona ayracsiz ekleme: '%s'", e);
+    utf8Ekle(e, sizeof(e), "\n", "ilaç ilaç");
+    CHECK(!strcmp(e, "çay\nilaç ila"), "sigmayan ekleme harf sinirinda: '%s'", e);
+    CHECK(strlen(e) < sizeof(e), "tasma");
+    const char *k = "abşç€";                       // a b ş(2) ç(2) €(3) = 9 bayt
+    CHECK(utf8Kirp(k, 9) == 9 && utf8Kirp(k, 8) == 6 && utf8Kirp(k, 7) == 6 && utf8Kirp(k, 6) == 6 && utf8Kirp(k, 5) == 4 &&
+          utf8Kirp(k, 3) == 2 && utf8Kirp(k, 2) == 2 && utf8Kirp(k, 0) == 0, "kirpma");
+  }
+
+  printf("== yankı: Nova'nın son sözünün tekrarı mı (2.9.11, sozkesme::SonSozler)\n");
+  {
+    sozkesme::SonSozler y;
+    CHECK(!y.yankiMi(" Bulut", 1000, 8000), "bos halkada yanki");
+    y.ekle("Benim bulutlarımın nasıl oluştuğunu", 1000);
+    y.ekle(" senin için de öyle", 1500);
+    CHECK(y.yankiMi(" Bulut", 2000, 8000), "Bulut yanki sayilmadi");
+    CHECK(y.yankiMi("Bulutlarının nasıl oluştuğumu", 2500, 8000), "kayan dokum yanki sayilmadi");
+    CHECK(y.yankiMi(" Senin", 2000, 8000) && y.yankiMi("Senin için de", 2000, 8000), "Senin yanki sayilmadi");
+    CHECK(!y.yankiMi(" ama dur", 2000, 8000), "gercek soz yanki sayildi");
+    CHECK(!y.yankiMi("Bulut dedin ama", 2000, 8000), "yeni kelimeli soz yanki sayildi");
+    CHECK(!y.yankiMi(" Bulut", 12000, 8000), "eski soz yanki sayildi");
+    CHECK(!y.yankiMi(" ve", 2000, 8000) && !y.yankiMi(" .", 2000, 8000), "kisa kelime yanki sayildi");
+    CHECK(!y.yankiMi(" Neden", 2000, 8000), "Neden ~ nasil benzer sayildi");
+    for (int i = 0; i < 100; i++) y.ekle("dolgu kelime", 3000);   // halka taşar, eskiler gider
+    CHECK(!y.yankiMi(" Bulut", 3000, 8000), "halka tasinca eski kelime kaldi");
+    y.temizle();
+    CHECK(!y.yankiMi(" dolgu", 3000, 8000), "temizle calismadi");
   }
 
   printf("\nSONUC: %s (%d hata)\n", fails ? "BASARISIZ" : "GECTI", fails);

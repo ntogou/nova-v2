@@ -94,8 +94,12 @@ int main() {
           v.pil = k == 0 ? -1 : k * 40;          // 120 de denenir
           v.wifi = k & 1; v.rssi = -40 - k * 15;
           v.saat = k == 0 ? -1 : 23; v.dakika = 59; v.gun = 31; v.ay = k == 3 ? 13 : 12; v.haftaGunu = 6;
-          v.hava = y; v.altyazi = y; v.kullanici = y; v.etkinlik = y; v.bildirim = k == 2 ? y : "";
-          v.vurguBas = k == 1 ? 5 : -1; v.etkinlikSn = k - 1; v.bootIpucu = k == 3; v.ota = k * 50;
+          // konuşma ekranı: boş, üç söz ve sekiz söz (hepsi aynı yazı; uzun kelime, emoji, Türkçe harfler)
+          ekran::Mesaj m[8];
+          for (int i = 0; i < 8; i++) { m[i].kim = (uint8_t)(i & 1); m[i].s = y; }
+          v.sohbet = k == 0 ? nullptr : m; v.sohbetN = k == 0 ? 0 : (k == 1 ? 3 : 8);
+          v.hava = y; v.etkinlik = y; v.bildirim = k == 2 ? y : "";
+          v.etkinlikSn = k - 1; v.bootIpucu = k == 3; v.ota = k * 50;
           auto a = std::chrono::steady_clock::now();
           ekran::ciz(t.data(), v);
           double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
@@ -108,37 +112,102 @@ int main() {
     printf("   %d kare çizildi, en uzunu %.2f ms (masaüstünde)\n", kare, enUzunMs);
   }
 
-  printf("== 4) içerik yerinde: saat, hava, not, altyazı\n");
+  printf("== 4) içerik yerinde: saat, hava, not, aurora konumu\n");
   {
     std::vector<uint16_t> t(ekran::GEN * ekran::YUK);
     ekran::Veri v;
     v.durum = ekran::UYKU; v.saat = 3; v.dakika = 15; v.gun = 20; v.ay = 10; v.haftaGunu = 2; v.pil = 79;
     ekran::ciz(t.data(), v);
-    int saatPx = farkli(t.data(), 30, 40, 130, 72);
+    int saatPx = farkli(t.data(), 30, 30, 130, 72);
     int altBos = farkli(t.data(), 4, 110, 100, 126);
     CHECK(saatPx > 150, "saat cizilmedi %d", saatPx);
     v.hava = "18° parçalı bulut";
     ekran::ciz(t.data(), v);
     int altHava = farkli(t.data(), 4, 110, 100, 126);
-    CHECK(altHava > altBos + 40, "hava cizilmedi %d/%d", altHava, altBos);
+    CHECK(altHava > altBos + 30, "hava cizilmedi %d/%d", altHava, altBos);
     v.saat = -1;
     ekran::ciz(t.data(), v);
     CHECK(farkli(t.data(), 48, 77, 112, 91) == 0, "saat yokken tarih yazildi");
-    v.durum = ekran::KONUSUYOR; v.altyazi = "Öğlene kadar güneşli. Akşama doğru biraz bulut geliyor.";
-    v.vurguBas = -1;
+    v.durum = ekran::DINLIYOR; v.bildirim = "";
     ekran::ciz(t.data(), v);
+    CHECK(farkli(t.data(), 40, 15, 120, 68) > 80, "ust bolgede aurora cekirdegi yok");
+    CHECK(farkli(t.data(), 40, 95, 120, 118) > 30, "bos konusmada alt bolgede 'listening' yazilmadi");
     std::vector<uint16_t> t2(t);
-    v.vurguBas = (int)strlen("Keşke. Ama biri uyuyacaksa o sensin. Ben zaten ");
-    ekran::ciz(t.data(), v);
-    int degisen = 0;
-    for (size_t i = 0; i < t.size(); i++) degisen += t[i] != t2[i];
-    CHECK(degisen > 20 && degisen < 600, "vurgu yalnizca son parcayi boyamali: %d", degisen);
-    v.durum = ekran::DINLIYOR; v.kullanici = ""; v.bildirim = "";
-    ekran::ciz(t.data(), v);
-    t2 = t;
     v.bildirim = "Mikrofonlardan ses gelmiyor.";
     ekran::ciz(t.data(), v);
-    CHECK(farkli(t.data(), 0, 105, 160, 128) > 0 && memcmp(t.data(), t2.data(), t.size() * 2) != 0, "dinlerken not");
+    CHECK(farkli(t.data(), 0, 110, 160, 128) > 0 && memcmp(t.data(), t2.data(), t.size() * 2) != 0, "dinlerken not");
+  }
+
+  printf("== 5) Nova Aurora: genişleyen dış kabuk, lila/turuncu renkler, lirik ve etkinlik\n");
+  {
+    std::vector<uint16_t> t(ekran::GEN * ekran::YUK);
+    auto sayTuruncu = [&](int x0, int y0, int x1, int y1) {
+      int n = 0;
+      for (int y = y0; y < y1; y++)
+        for (int x = x0; x < x1; x++) {
+          uint16_t p = t[y * ekran::GEN + x];
+          int r = (p >> 11) * 255 / 31, b = (p & 31) * 255 / 31;
+          if (r > 90 && r > b + 40) n++;
+        }
+      return n;
+    };
+    auto sayLila = [&](int x0, int y0, int x1, int y1) {
+      int n = 0;
+      for (int y = y0; y < y1; y++)
+        for (int x = x0; x < x1; x++) {
+          uint16_t p = t[y * ekran::GEN + x];
+          int r = (p >> 11) * 255 / 31, g = ((p >> 5) & 63) * 255 / 63, b = (p & 31) * 255 / 31;
+          if (b > 90 && b > r + 15 && b > g + 20) n++;
+        }
+      return n;
+    };
+    auto disKabukPx = [&]() {
+      int n = 0;
+      for (int y = 0; y < 82; y++)
+        for (int x = 0; x < ekran::GEN; x++) {
+          int dx = x - 80, dy = y - 41;
+          if (dx * dx + dy * dy >= 20 * 20 && t[y * ekran::GEN + x] != t[0]) n++;
+        }
+      return n;
+    };
+
+    ekran::Veri v;
+    ekran::Mesaj m[3] = {{0, "How is the weather"}, {1, "Sunny and warm today."}, {0, "Great thanks"}};
+    v.sohbet = m; v.sohbetN = 2;
+
+    // Sessiz dinleme referansı
+    v.durum = ekran::DINLIYOR; v.mik = 0.0f; v.ses = 0.0f;
+    ekran::ciz(t.data(), v);
+    int sessizDis = disKabukPx();
+
+    // Nova konuşuyor (turuncu + lirik)
+    v.durum = ekran::KONUSUYOR; v.mik = 0.0f; v.ses = 0.9f;
+    ekran::ciz(t.data(), v);
+    int novaDis = disKabukPx();
+    CHECK(novaDis > sessizDis + 150, "Nova sesinde dis kabuk genislemedi %d/%d", novaDis, sessizDis);
+    CHECK(sayTuruncu(40, 1, 120, 81) > 40, "Nova turuncusu cizilmedi");
+    CHECK(farkli(t.data(), 10, 98, 150, 118) > 25, "Nova lirik satiri cizilmedi");
+
+    // Kullanıcı konuşuyor (lila + lirik)
+    v.durum = ekran::DINLIYOR; v.sohbetN = 3; v.mik = 0.9f; v.ses = 0.0f;
+    ekran::ciz(t.data(), v);
+    int kulDis = disKabukPx();
+    CHECK(kulDis > sessizDis + 150, "Kullanici sesinde dis kabuk genislemedi %d/%d", kulDis, sessizDis);
+    CHECK(sayLila(40, 1, 120, 81) > 40, "Kullanici lilasi cizilmedi");
+    CHECK(farkli(t.data(), 10, 98, 150, 118) > 20, "Kullanici lirik satiri cizilmedi");
+
+    // İkisi birden: hem lila hem turuncu dış kabuk
+    v.durum = ekran::KONUSUYOR; v.mik = 0.9f; v.ses = 0.9f;
+    ekran::ciz(t.data(), v);
+    int ikisiDis = disKabukPx();
+    CHECK(ikisiDis > sessizDis + 200, "Ikisi birden dis kabuk genislemedi %d/%d", ikisiDis, sessizDis);
+    CHECK(sayLila(40, 1, 120, 81) > 30 && sayTuruncu(40, 1, 120, 81) > 30, "Ikisi birden lila+turuncu cizilmedi");
+
+    // Düşünürken alt etkinlik satırı + sözler
+    v.durum = ekran::DUSUNUYOR; v.etkinlik = "searching…"; v.etkinlikSn = 4; v.mik = 0; v.ses = 0;
+    ekran::ciz(t.data(), v);
+    CHECK(farkli(t.data(), 6, 114, 154, 128) > 20, "dusunurken alt etkinlik satiri cizilmedi");
+    CHECK(farkli(t.data(), 10, 82, 150, 116) > 25, "dusunurken soz ve 'thinking…' gorunmedi");
   }
 
   printf("\nSONUC: %s (%d hata)\n", fails ? "BASARISIZ" : "GECTI", fails);

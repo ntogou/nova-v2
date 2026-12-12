@@ -78,6 +78,7 @@ bool havaCoz(const char *json, size_t len, const char *yer, char *out, size_t ca
   o = (size_t)n;
   JsonArray tt = g["time"], kod = g["weather_code"], mx = g["temperature_2m_max"], mn = g["temperature_2m_min"],
             yg = g["precipitation_probability_max"];
+  int gunler = 0;
   for (size_t i = 0; i < tt.size() && i < 3; i++) {
     const char *ad = i == 0 ? "Bugün" : (i == 1 ? "Yarın" : nullptr);
     char baslik[32];
@@ -85,10 +86,17 @@ bool havaCoz(const char *json, size_t len, const char *yer, char *out, size_t ca
     else snprintf(baslik, sizeof(baslik), "%s", gunAdi(tt[i] | ""));
     char yagis[40] = "";
     if (yg[i].is<int>()) snprintf(yagis, sizeof(yagis), ", yağış ihtimali %%%d", yg[i].as<int>());
-    n = snprintf(out + o, cap - o, " %s: %d–%d°C, %s%s.", baslik, yuvarla(mn[i] | 0.0f), yuvarla(mx[i] | 0.0f),
+    // Open-Meteo'nun günlük kodu günün en kötü hâlidir (2.9.6): "Bugün: kapalı" yazınca model, şu an açık
+    // olsa da "hava kapalı" diye üsteliyordu (22 Kasım kaydı).
+    n = snprintf(out + o, cap - o, " %s: %d–%d°C, en kötü hâli %s%s.", baslik, yuvarla(mn[i] | 0.0f), yuvarla(mx[i] | 0.0f),
                  durumAdi(kod[i] | -1), yagis);
     if (n < 0 || (size_t)n >= cap - o) break;
     o += (size_t)n;
+    gunler++;
+  }
+  if (gunler) {
+    static const char NOT[] = " (Günlük durum o günün en kötü hâli, bütün gün öyle demek değil; şimdiki hava \"şu an\" kısmında.)";
+    if (sizeof(NOT) <= cap - o) { memcpy(out + o, NOT, sizeof(NOT)); o += sizeof(NOT) - 1; }
   }
   return true;
 }

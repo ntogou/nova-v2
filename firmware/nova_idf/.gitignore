@@ -1,0 +1,6 @@
+build/
+sdkconfig
+sdkconfig.old
+*.bin
+# Bu secrets.h gerçek değer taşımaz (değerler kartın NVS'inden okunur); depoda kalmalı
+!main/kimlik/secrets.h

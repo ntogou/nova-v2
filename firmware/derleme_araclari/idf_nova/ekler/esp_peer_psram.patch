@@ -1,0 +1,28 @@
+diff --git a/components/esp_peer/CMakeLists.txt b/components/esp_peer/CMakeLists.txt
+index 91750d3..3e4b330 100644
+--- a/components/esp_peer/CMakeLists.txt
++++ b/components/esp_peer/CMakeLists.txt
+@@ -27,7 +27,22 @@ if(idf_ver_major GREATER_EQUAL 6)
+ endif()
+ 
+ get_filename_component(BASE_DIR ${CMAKE_CURRENT_SOURCE_DIR} NAME)
+-add_prebuilt_library(${BASE_DIR} "${CMAKE_CURRENT_SOURCE_DIR}/libs/${IDF_TARGET}/libpeer_default.a"
++# Nova (2.9.22): kütüphanenin malloc/calloc/realloc çağrıları nova_peer_* adına çevrilir; Nova bunları PSRAM'den
++# verir (nova_live/tasima_rtc.cpp). Kopya derleme klasöründe, her CMake geçişinde yeniden üretilir.
++set(peer_kutuphane "${CMAKE_CURRENT_SOURCE_DIR}/libs/${IDF_TARGET}/libpeer_default.a")
++set(peer_nova "${CMAKE_CURRENT_BINARY_DIR}/libpeer_nova.a")
++set(peer_objcopy "${CMAKE_OBJCOPY}")
++if(NOT peer_objcopy)
++  set(peer_objcopy "${_CMAKE_TOOLCHAIN_PREFIX}objcopy")
++endif()
++execute_process(COMMAND "${peer_objcopy}" --redefine-sym malloc=nova_peer_malloc --redefine-sym calloc=nova_peer_calloc
++                        --redefine-sym realloc=nova_peer_realloc "${peer_kutuphane}" "${peer_nova}"
++                RESULT_VARIABLE peer_sonuc)
++if(NOT peer_sonuc EQUAL 0)
++  message(FATAL_ERROR "esp_peer: ${peer_objcopy} kütüphaneyi çeviremedi (${peer_sonuc})")
++endif()
++set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${peer_kutuphane}")
++add_prebuilt_library(${BASE_DIR} "${peer_nova}"
+                      PRIV_REQUIRES ${BASE_DIR} esp_timer)
+ target_link_libraries(${COMPONENT_LIB} PRIVATE "-L ${CMAKE_CURRENT_SOURCE_DIR}/libs/${IDF_TARGET}")
+ target_link_libraries(${COMPONENT_LIB} PRIVATE ${BASE_DIR})

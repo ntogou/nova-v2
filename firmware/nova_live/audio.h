@@ -14,11 +14,13 @@ bool micReadFrame(uint8_t *out /* MIC_FRAME_BYTES */);
 // Hoparlör: 24 kHz mono int16 PCM
 size_t spkWrite(const uint8_t *data, size_t len);   // tampona ekler
 void   spkFlush();          // çalmayı hemen keser
+void   spkSoftFlush(int fadeMs);   // çalmayı yumuşakça sönümlendirip keser (2.9.25)
 void   spkMarkEnd();        // "bu cevabın sesi bitti" işareti
 void   spkSetVolume(int percent);
 int    spkGetVolume();
 uint32_t spkBufferedMs();
 size_t   spkFree();          // tamponda kalan yer (bayt)
+bool     audioIsPlaying();   // çalma motoru şu an aktif bir cevabı çalıyor mu (2.9.25)
 
 // Test için: sesi yalnızca sol ya da yalnızca sağ amfiye ver (normalde ikisi de açık)
 void audioRoute(bool left, bool right);
@@ -57,10 +59,15 @@ int  micChangePct(int ch);  // örneklerin yüzde kaçı bir öncekinden farklı
 // Arayüz ve durum raporu için seviyeler (0-32767)
 uint16_t micLevel();
 uint16_t spkLevel();
+uint32_t echoDuckEvents();     // açılıştan beri net sözle kısma sayısı (2.9.16)
+uint32_t echoNetSince();       // net sözün en son başladığı an (millis, 0 = hiç), 2.9.19 ölçüm
+uint32_t echoNetHeldMs();      // Nova konuşurken birikmiş net konuşma süresi (ms, 2.9.25)
 uint16_t micLevelLeft();    // son 1 saniyenin ortalaması
 uint16_t micLevelRight();
 uint32_t spkOverflowCount();
 uint32_t spkUnderrunCount();   // çalarken tamponun boşaldığı an sayısı
+uint32_t micDropCount();       // mikrofon kuyruğundan atılan çerçeve sayısı (D1)
+void     audioStackFree(uint32_t *playB, uint32_t *micB);   // ses görevlerinin en düşük boş yığını (bayt, A4)
 // ---- Yankı silme ve araya girme (Aşama 3) ----
 // Sonuçlar 'a' ölçümünden: üç NLP ayarı (run[i].nlp: 1 güçlü, 0 normal, 3 kapalı).
 struct EchoCal {
@@ -86,5 +93,13 @@ int  echoDelaySamples();                            // < 0: ölçülmedi
 void micSetEchoCancel(bool on);                     // mikrofon görevinde yankı silmeyi kur / kaldır
 bool micEchoActive();
 size_t echoStatusText(char *buf, size_t cap);       // açıksa durum satırı eki (sayaçları sıfırlar)
+// Teşhis kaydı (2.9.6, seskayit.h): araya girme açıkken yankı silmenin dört izi (ham, ref, aec, model),
+// son ECHO_KAYIT_SN saniye, 16 kHz, PSRAM'de. Kapalıyken bellek kullanmaz.
+bool     echoRecSet(bool on);                       // aç (ayırır) / kapat (bırakır); false: PSRAM'de yer yok
+bool     echoRecOn();
+uint32_t echoRecFreeze();                           // yazmayı durdurur (indirme için), örnek sayısını döner
+size_t   echoRecRead(int track, uint32_t from, int16_t *out, size_t n);   // track -1: dört kanal yan yana
+void     echoRecResume();
+bool     echoRecFrozen();                           // 2.9.11: donduruldu mu (indirmeyi bekliyor)
 void   spkSetPrebufMs(int ms); // çalmaya başlamadan önce biriktirilecek ses (varsayılan SPK_PREBUF_MS)
 void   spkSetBoostDb(float db); // gürlük artırma kazancı (varsayılan SPK_BOOST_DB; oturum sırasında sağlayıcıya göre)

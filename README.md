@@ -16,8 +16,8 @@ Nova V2 started as an upgrade and turned into a different project. The frame is 
 
 ## What it does
 
-- Wakes up on "Hey Nova". The wake word runs on the chip, so no audio leaves the device before that.
-- Talks to OpenAI GPT-Live over a WebSocket, straight from the ESP32-S3.
+- Wakes up on "Hey Nova". The wake word runs on the chip, so no audio leaves the device before that. There are two engines: Espressif's WakeNet and a small model I trained myself, switchable from the web panel.
+- Talks to OpenAI GPT-Live straight from the ESP32-S3, over WebRTC (Opus) or a plain WebSocket, depending on the build.
 - Lets you interrupt. It removes its own voice from the mic signal in software, so it can hear you while it's talking.
 - Remembers notes about you, even the ones it forgot to save while talking: after each conversation, a second model reads the transcript and decides what's worth keeping and what's out of date.
 - Searches the web and sets timers and alarms by voice, and changes its own volume, brightness and settings.
@@ -28,10 +28,10 @@ Nova V2 started as an upgrade and turned into a different project. The frame is 
 
 ```mermaid
 flowchart LR
-    MIC["2x INMP441 mics"] -->|asleep| WAKE["WakeNet: Hey Nova"]
+    MIC["2x INMP441 mics"] -->|asleep| WAKE["Hey Nova: WakeNet or own model"]
     MIC -->|awake| AEC["Echo canceller"]
     REF["Copy of what the speakers play"] --> AEC
-    AEC --> LIVE["OpenAI GPT-Live"]
+    AEC -->|WebRTC or WebSocket| LIVE["OpenAI GPT-Live"]
     LIVE -->|voice| SPK["2x MAX98357A + speakers"]
     SPK --> REF
     LIVE <-->|delegation| BACK["Backend model: search + tools"]
@@ -47,6 +47,16 @@ Voice assistant boards usually have an audio codec that feeds the speaker signal
 
 A gate after the AEC only lets through sound that's clearly louder than the leftover echo. At 80% volume the leftover is usually 12–17 dB below the original, enough to talk over Nova at a normal voice.
 
+### From Arduino IDE to ESP-IDF, and from WebSocket to WebRTC
+
+Nova started as an Arduino IDE sketch streaming base64 PCM over a WebSocket. That worked, but I wanted talking to Nova to feel like the voice mode in the ChatGPT app, and WebRTC is the transport OpenAI built that for. So the build moved to ESP-IDF v5.5.5 with the Arduino core (3.3.12) as a component: the same sources, plus `firmware/nova_idf`.
+
+The WebRTC build (`NOVA_RTC=1`) opens a session with an HTTP POST and an SDP offer, then runs ICE-lite, DTLS-SRTP and an `oai-events` data channel on Espressif's `esp_peer`. Audio is Opus both ways: 16 kHz up, 24 kHz down. The WebSocket build is still there as an alternative. In the ESP-IDF builds Wi-Fi, the API key and the panel password come from the board's NVS instead of `secrets.h`.
+
+### A wake word of my own
+
+Espressif's "Hey Nova" was trained on synthetic English voices and kept missing me. I trained a small streaming model with [microWakeWord](https://github.com/kahrendt/microWakeWord): about 900 English voices from Piper (LibriTTS-R) plus German, French and Dutch ones, some phoneme strings closer to how a Turkish speaker says it, and hard negatives like "hey nora", "supernova" and "casanova". It's 62 KB as an int8 TensorFlow Lite Micro model and runs on the S3 with the same feature front end the training used (pymicro-features, built as an ESP-IDF component). Running the device's C++ engine on a desktop against fresh synthetic voices, it caught about 85% of them. The next step is retraining with recordings of my own voice, which the web panel can now capture from Nova's own mic. The scripts are in `firmware/nova_tools/uyandirma_egitim`.
+
 ### Running out of RAM
 
 TLS, the wake word engine and the AEC all need internal RAM, and early builds kept failing the TLS handshake with "Memory allocation failed". I moved every big buffer to PSRAM and made the wake word engine exist only while Nova sleeps. The firmware also sets two 17 KB blocks aside at boot, so there's always room for a TLS connection.
@@ -57,7 +67,7 @@ Both mics would cut out at random, mostly while I was typing, and the multimeter
 
 ### Picking the model
 
-I tried three live voice models on the same board, behind the same interface, before settling on one.
+I tried three live voice models on the same board, behind the same interface, before settling on one. Nova now runs `gpt-live-1.1`.
 
 |  | Gemini 3.8 Live | GPT Realtime 2.1 | GPT-Live 1 |
 | --- | --- | --- | --- |
@@ -94,6 +104,10 @@ The schematic is hand-drawn and a little behind; `firmware/nova_live/config.h` i
 
 ## Building it
 
+There are two ways to build the same sources.
+
+### Arduino IDE (WebSocket)
+
 Arduino IDE with the esp32 core 3.3.12 or newer. Board: ESP32S3 Dev Module, PSRAM: OPI PSRAM, Flash Size: 16MB, Partition Scheme: Custom, Flash Mode: QIO 80MHz. Libraries: Adafruit GFX and Adafruit ST7735 and ST7789 (ArduinoJson is already in the folder).
 
 1. Copy `secrets.example.h` to `secrets.h` and fill in your Wi-Fi, OpenAI API key and an OTA password.
@@ -102,6 +116,20 @@ Arduino IDE with the esp32 core 3.3.12 or newer. Board: ESP32S3 Dev Module, PSRA
 4. Run `a` once over Serial to measure the echo delay, then `e` to turn interrupting on.
 
 The screen is in English by default; set `UI_ENGLISH` to `0` in `config.h` for Turkish.
+
+The Arduino IDE build only has Espressif's wake word engine; the custom model needs the ESP-IDF build.
+
+### ESP-IDF (WebRTC or WebSocket)
+
+Linux or WSL with ESP-IDF v5.5.5. `firmware/derleme_araclari/idf_nova/kur.sh` fetches and patches the components once (Arduino core, ESP-SR, esp_peer, TFLite Micro and a few others), then:
+
+```bash
+cd firmware/nova_idf
+NOVA_BILESEN=<components folder> NOVA_RTC=1 ./derle.sh   # WebRTC: nova_<version>_idf_rtc.bin
+NOVA_BILESEN=<components folder> ./derle.sh              # WebSocket: nova_<version>_idf.bin
+```
+
+The .bin goes on the board from the web panel's update button. These builds read Wi-Fi, the API key and the panel password from NVS, which an Arduino IDE build (2.9.17 or later) writes on first boot, so flash that once first. More in `firmware/nova_idf/OKU.md` (Turkish).
 
 ## Tests
 
@@ -113,18 +141,19 @@ bash build.sh ../../nova_live
 ./t_wake && ./t_arac && ./t_echo && ./t_ekran
 ```
 
-Each should end with `SONUC: GECTI` ("passed").
+Each should end with `SONUC: GECTI` ("passed"). With the ESP-IDF components set up (`NOVA_BILESEN`), `build.sh` also builds `t_mww`, which runs the custom wake word engine on the WAV files in `test_ses/`.
 
 ## Known limits
 
 - GPT-Live is billed per connected minute (about $0.05), silence included, so sessions close on their own after a short silence.
 - When you interrupt, Nova stops only after the server has transcribed you, so there's a short delay.
-- The "Hey Nova" model is Espressif's English one, trained on synthetic voices. It works, but you have to say it clearly.
+- Both wake word models were trained on synthetic voices. Espressif's works if you say it clearly; mine is new and hasn't had much time on the device yet.
+- On the WebRTC build the echo canceller removes less of Nova's voice above about 1 kHz than on the WebSocket build, so the model sometimes hears pieces of its own reply. I'm still measuring why.
 - Very loud playback pushes the speakers out of their linear range and the echo cancellation gets worse.
 - Comments and logs are in Turkish.
 
 ## Credits and license
 
-Thanks to [Espressif ESP-SR](https://github.com/espressif/esp-sr) for WakeNet, the AEC and the "Hey Nova" model, and to [RIO](https://github.com/mk14ray/RIO-XIAO-ESP32-S3-Gemini-Live-Voice-Assistant), which showed me codec-less echo cancellation on an ESP32-S3 was doable. Also Adafruit GFX and ST7735, ArduinoJson, the Chakra Petch font (OFL) and Open-Meteo.
+Thanks to [Espressif ESP-SR](https://github.com/espressif/esp-sr) for WakeNet, the AEC and the "Hey Nova" model, [esp-webrtc-solution](https://github.com/espressif/esp-webrtc-solution) for `esp_peer`, [microWakeWord](https://github.com/kahrendt/microWakeWord), [pymicro-features](https://github.com/rhasspy/pymicro-features), [esp-tflite-micro](https://github.com/espressif/esp-tflite-micro) and [Piper](https://github.com/rhasspy/piper) for the custom wake word, and to [RIO](https://github.com/mk14ray/RIO-XIAO-ESP32-S3-Gemini-Live-Voice-Assistant), which showed me codec-less echo cancellation on an ESP32-S3 was doable. Also Adafruit GFX and ST7735, ArduinoJson, the Chakra Petch font (OFL) and Open-Meteo.
 
 MIT licensed; third-party parts keep their own licenses.
