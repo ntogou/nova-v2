@@ -17,17 +17,23 @@ int main() {
   // kartta ui.cpp hava yazısını hava.cpp'nin havaKisa()'sından alır: "18° parçalı bulut" gibi
   v.durum = ekran::UYKU; kaydet("1_uyku.raw", v);
   v.bildirim = "Mikrofonlardan ses gelmiyor."; kaydet("1b_uyku_bildirim.raw", v); v.bildirim = "";
-  v.durum = ekran::DINLIYOR; v.mik = 0.62f; kaydet("2_dinliyor.raw", v);
-  v.kullanici = "Pazartesi sabahları sekiz çeyrekte dersim olduğunu hafızana yazar mısın"; kaydet("2b_dinliyor_soz.raw", v);
-  v.kullanici = "";
+  // Konuşma ekranı (2.9.15): sol çubuk modele giden ses, sağda Nova; sözler aşağı doğru akar
+  v.durum = ekran::DINLIYOR; v.mik = 0.0f; kaydet("2_dinliyor_bos.raw", v);
+  const ekran::Mesaj k1[] = {{0, "Pazartesi sabahları sekiz çeyrekte dersim olduğunu hafızana yazar mısın"}};
+  v.sohbet = k1; v.sohbetN = 1; v.mik = 0.62f; kaydet("2b_dinliyor_soz.raw", v);
   v.bildirim = "Mikrofonlardan ses gelmiyor."; kaydet("2c_dinliyor_bildirim.raw", v); v.bildirim = "";
+  v.mik = 0;
   v.durum = ekran::DUSUNUYOR; v.etkinlik = UI_TR("araştırıyor…", "searching…"); v.etkinlikSn = 4; kaydet("3_dusunuyor.raw", v);
   v.etkinlik = UI_TR("not alıyor", "taking a note"); v.etkinlikSn = -1; kaydet("3b_dusunuyor_arac.raw", v);
-  v.durum = ekran::KONUSUYOR; v.ses = 0.75f; v.kullanici = "Gel yerime de uyu o zaman";
-  const char *a = "Keşke. Ama biri uyuyacaksa o sensin. Ben zaten nöbetteyim.";
-  v.altyazi = a; v.vurguBas = (int)(strstr(a, "nöbetteyim") - a); kaydet("4_konusuyor.raw", v);
-  const char *b = "Saat 3'ü 15 geçiyor. Yani uykuya şans vermek için hâlâ bir pencere var. İstersen sabah için bir alarm kurayım, ama ertelemeye basarsan hiç karışmam. Görüşürüz.";
-  v.altyazi = b; v.vurguBas = (int)(strstr(b, "Görüşürüz") - b); kaydet("4b_konusuyor_uzun.raw", v);
+  v.etkinlik = ""; v.etkinlikSn = -1;
+  const ekran::Mesaj k2[] = {{0, "Gel yerime de uyu o zaman"}, {1, "Keşke. Ama biri uyuyacaksa o sensin. Ben zaten nöbetteyim."}};
+  v.durum = ekran::KONUSUYOR; v.ses = 0.75f; v.sohbet = k2; v.sohbetN = 2; kaydet("4_konusuyor.raw", v);
+  const ekran::Mesaj k3[] = {{0, "Gel yerime de uyu o zaman"}, {1, "Keşke. Ama biri uyuyacaksa o sensin."},
+    {0, "Saat kaç oldu"},
+    {1, "Saat 3'ü 15 geçiyor. Yani uykuya şans vermek için hâlâ bir pencere var. İstersen sabah için bir alarm kurayım, ama ertelemeye basarsan hiç karışmam."},
+    {0, "Dur bir saniye"}};
+  v.sohbet = k3; v.sohbetN = 5; v.mik = 0.7f; kaydet("4b_ust_uste.raw", v);
+  v.sohbet = nullptr; v.sohbetN = 0; v.mik = 0; v.ses = 0;
   v.durum = ekran::ACILIS; kaydet("5_acilis.raw", v);
   v.bildirim = "Güvenli kip: art arda çöktü. Yeni yazılım yükle ya da R.  nova.local  192.168.1.23"; kaydet("5c_bakim.raw", v); v.bildirim = "";
   v.durum = ekran::WIFI; kaydet("5b_wifi.raw", v);

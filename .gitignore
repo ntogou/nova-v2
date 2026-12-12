@@ -31,3 +31,6 @@ nova_kayit_*.txt
 .idea/
 .DS_Store
 Thumbs.db
+
+# İstisna: masaüstü uyandırma testinin sentetik (TTS) örnekleri; kişisel kayıt değil
+!firmware/tests/nova_live_masaustu/test_ses/*.wav

@@ -1,0 +1,21 @@
+# "Hey Nova": İngilizce söyleyiş, noktalama ile tonlama çeşitleri
+hey nova
+hey nova
+hey nova!
+hey, nova.
+hey nova?
+hey nova,
+hey nova.
+# Türkçe söyleyişe yakın fonem dizileri (Doğu'nun aksanı için)
+tr:hey nova
+tr:hey nova
+ph:hˈɛj nˈova
+ph:hˈɛj nˈova
+ph:hˈɛj nˈovɑ
+ph:hˈeɪ nˈova
+ph:hˈeɪ nˈovə
+ph:hˈej nˈova
+ph:hˈɛj nˈɔva
+ph:hˈeɪ nˈɔːvɑ
+ph:hˈɛɪ nˈoʊvɑ
+ph:hˈæɪ nˈova

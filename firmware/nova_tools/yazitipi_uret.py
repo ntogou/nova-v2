@@ -6,7 +6,7 @@ ekran.cpp bunu arka plan rengiyle karıştırarak çizer. Türkçe harfler 0x80 
 harfKodu() aynı tabloyu kullanır). Yazı tipi: Chakra Petch (SIL Open Font License 1.1, nova_live/YAZITIPI_OFL.txt).
 Kullanım: python3 yazitipi_uret.py <ttf klasörü> <çıkış .h>
 """
-import sys, math
+import sys, os, math
 from PIL import Image, ImageFont
 
 # 0x80'den sonraki özel harfler (sıra ekran.cpp'deki harfKodu() OZEL tablosuyla aynı olmalı)
@@ -21,16 +21,22 @@ def karakterler(ilk, son):
             out.append(OZEL[k - 0x80])
     return out
 
-def maske(ttf, boyut, ch, ss):
+def acFont(ttf, boyut, axes=None):
+    f = ImageFont.truetype(ttf, boyut)
+    if axes is not None:
+        f.set_variation_by_axes(axes)
+    return f
+
+def maske(ttf, boyut, ch, ss, axes=None):
     """Harfin örtüsü (L kipi resim) ve sol üst köşesinin taban çizgisindeki kaleme göre yeri.
     ss > 1: harf ss kat büyük çizilip kutu süzgeciyle küçültülür. Küçük boyutta FreeType'ın ızgaraya
     oturtması (hinting) bazı harfleri (ör. 'a') bir piksel kaydırıp aralıkları bozuyor; büyük çizmek bunu önler."""
     if ss == 1:
-        m, o = ImageFont.truetype(ttf, boyut).getmask2(ch, mode='L', anchor='ls')
+        m, o = acFont(ttf, boyut, axes).getmask2(ch, mode='L', anchor='ls')
         if not m.size[0] or not m.size[1]:
             return None, 0, 0
         return Image.frombytes('L', m.size, bytes(m)), o[0], o[1]
-    m, o = ImageFont.truetype(ttf, boyut * ss).getmask2(ch, mode='L', anchor='ls')
+    m, o = acFont(ttf, boyut * ss, axes).getmask2(ch, mode='L', anchor='ls')
     if not m.size[0] or not m.size[1]:
         return None, 0, 0
     buyuk = Image.frombytes('L', m.size, bytes(m))
@@ -43,9 +49,9 @@ def maske(ttf, boyut, ch, ss):
     c.paste(buyuk, (pl, pt))
     return c.resize((W // ss, H // ss), Image.BOX), x0 // ss, y0 // ss
 
-def uret(ad, ttf, boyut, ilk, son, ss=1):
-    font = ImageFont.truetype(ttf, boyut)
-    buyuk = ImageFont.truetype(ttf, boyut * ss)
+def uret(ad, ttf, boyut, ilk, son, ss=1, axes=None):
+    font = acFont(ttf, boyut, axes)
+    buyuk = acFont(ttf, boyut * ss, axes)
     asc, desc = font.getmetrics()
     bits = bytearray()
     glifler = []
@@ -54,7 +60,7 @@ def uret(ad, ttf, boyut, ilk, son, ss=1):
         if ch == ' ':
             glifler.append((len(bits), 0, 0, adv, 0, 0))
             continue
-        mask, ox, oy = maske(ttf, boyut, ch, ss)
+        mask, ox, oy = maske(ttf, boyut, ch, ss, axes)
         if mask is None:
             glifler.append((len(bits), 0, 0, adv, 0, 0))
             continue
@@ -86,8 +92,8 @@ def uret(ad, ttf, boyut, ilk, son, ss=1):
     satir = asc + desc
     return ad, bits, glifler, ilk, son, satir, asc
 
-def yaz(sonuclar, cikis):
-    L = ['// Otomatik üretildi: nova_tools/yazitipi_uret.py (Chakra Petch, SIL Open Font License 1.1)',
+def yaz(sonuclar, cikis, kaynak_notu):
+    L = [f'// Otomatik üretildi: nova_tools/yazitipi_uret.py ({kaynak_notu})',
          '// 4 bit kenar yumuşatmalı bitmap yazı tipleri. Elle düzenleme; betiği yeniden çalıştır.',
          '#pragma once', '#include <stdint.h>', '',
          'struct NGlif { uint16_t ofs; uint8_t w, h, adv8; int8_t xo, yo; };   // adv8: ilerleme, 1/8 piksel',
@@ -108,12 +114,24 @@ def yaz(sonuclar, cikis):
 if __name__ == '__main__':
     d, cikis = sys.argv[1], sys.argv[2]
     son = 0x80 + len(OZEL) - 1
-    sonuclar = [
-        uret('F_SAAT', d + '/ChakraPetch-SemiBold.ttf', 40, 0x2D, 0x3A),
-        uret('F_YAZI', d + '/ChakraPetch-Medium.ttf', 12, 0x20, son),
-        uret('F_ETIKET', d + '/ChakraPetch-Medium.ttf', 10, 0x20, son),
-        uret('F_KUCUK', d + '/ChakraPetch-Regular.ttf', 10, 0x20, son, ss=4),
-    ]
-    yaz(sonuclar, cikis)
+    if os.path.isfile(d) and d.lower().endswith(('.ttf', '.otf')):
+        sonuclar = [
+            uret('F_SAAT',   d, 40, 0x2D, 0x3A, ss=2, axes=[400, 88]),
+            uret('F_YAZI',   d, 13, 0x20, son,  ss=2, axes=[600, 92]),
+            uret('F_ETIKET', d, 10, 0x20, son,  ss=4, axes=[600, 92]),
+            uret('F_KUCUK',  d, 10, 0x20, son,  ss=4, axes=[400, 95]),
+        ]
+        notu = f'DIN / {os.path.basename(d)}'
+    else:
+        sonuclar = [
+            uret('F_SAAT', d + '/ChakraPetch-SemiBold.ttf', 40, 0x2D, 0x3A),
+            uret('F_YAZI', d + '/ChakraPetch-Medium.ttf', 12, 0x20, son),
+            uret('F_ETIKET', d + '/ChakraPetch-Medium.ttf', 10, 0x20, son),
+            uret('F_KUCUK', d + '/ChakraPetch-Regular.ttf', 10, 0x20, son, ss=4),
+        ]
+        notu = 'Chakra Petch, SIL Open Font License 1.1'
+    yaz(sonuclar, cikis, notu)
+    toplam = sum(len(bits) + len(g) * 6 for _, bits, g, *_ in sonuclar)
     for ad, bits, g, ilk, son_, satir, asc in sonuclar:
         print(ad, 'glif', len(g), 'bayt', len(bits), 'satir', satir, 'ust', asc)
+    print('Toplam yaklasik flash:', toplam, 'bayt')

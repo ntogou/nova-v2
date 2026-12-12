@@ -16,6 +16,10 @@
 //   2.7.0'dan beri bölüm tablosu partitions.csv'de: yazılıma 6 MB'lık iki bölüm (eskiden 3 MB). Tabloyu
 //   yalnızca USB yüklemesi değiştirir; ilk açılışta notlar eski yerden yeni depoya taşınır.
 //   (PSRAM ya da Partition yanlışsa derleme durur ve hangi ayar olduğunu yazar)
+//
+// ESP-IDF derlemesi (2.9.18, Aşama 1): aynı dosyalar firmware/nova_idf projesinden de derlenir (Arduino çekirdeği
+//   orada bir ESP-IDF bileşeni). Orada secrets.h ve kisisel.h yok: değerler açılışta NVS'ten okunur (kimlik.h).
+//   Bu yüzden fonksiyon bildirimleri aşağıda elle yazılı (Arduino IDE bunları kendisi ekliyordu).
 // Kablosuz yükleme: Tools > Port > "nova at 192.168.x.x" (ağ portu), Upload, şifre OTA_PASS.
 // Kütüphaneler: Adafruit GFX, Adafruit ST7735 and ST7789 (ArduinoJson src klasöründe, kurmak gerekmez)
 //
@@ -39,21 +43,37 @@
 //   kisisel.h      sahibin kişisel profili (paylaşılmaz; kisisel.example.h'den kopyala; yoksa onsuz derlenir)
 //   partitions.csv bölüm tablosu
 //   secrets.h      WiFi, OPENAI_API_KEY ve OTA_PASS (paylaşılmaz; secrets.example.h'den kopyala)
+#include <Arduino.h>                       // Arduino IDE kendisi ekler; ESP-IDF derlemesi için açıkça
 #include <WiFi.h>
 #include <NetworkClientSecure.h>
 #include <Preferences.h>
+#include "nvs.h"
 #include <time.h>
 #include "esp_random.h"
 #include "esp_ota_ops.h"
+#include "ping/ping_sock.h"
+#include "lwip/tcp.h"
+#include "lwip/tcpip.h"
+#include "lwip/inet.h"
 #include "config.h"
 #include "secrets.h"
 #include "audio.h"
 #include "ui.h"
 #include "link.h"
+#ifdef NOVA_RTC
+#include "tasima_rtc.h"                           // yalnızca ESP-IDF'in WebRTC derlemesi (Aşama 4, 2.9.20)
+static TasimaRtc rtcTasima;
+static Tasima *wsTasima = nullptr;
+static bool rtcHazir = false;
+static bool rtcSecili = true;
+#endif
 #include "kisilik.h"
+#include "sestarzi.h"
 // Sahibin kişisel profili: GitHub'a gitmez (.gitignore). Yoksa onsuz derlenir; örnek: kisisel.example.h
 #if __has_include("kisisel.h")
 #include "kisisel.h"
+#elif defined(NOVA_KIMLIK_NVS)
+#define KISISEL kimlikKisisel()                   // ESP-IDF derlemesi: NVS'ten (kimlik.h)
 #else
 static const char KISISEL[] = "";
 #endif
@@ -62,10 +82,13 @@ static const char KISISEL[] = "";
 #include "hafiza.h"
 #include "araclar.h"
 #include "hava.h"
+#include "isiolcer.h"
 #include "notcikar.h"
 #include "gundem.h"
+#include "agistek.h"
 #include "psbuf.h"
-#include "src/ArduinoJson-v7.4.2.h"
+#include "psjson.h"
+#include "uyanma_ornek.h"
 
 #if ESP_ARDUINO_VERSION < ESP_ARDUINO_VERSION_VAL(3, 3, 12)
 #error "esp32 cekirdegi 3.3.12 ya da yenisi gerekli (Boards Manager)"
@@ -74,6 +97,11 @@ static const char KISISEL[] = "";
 // yüklenmesin diye burada durdurulur (kablosuz yüklemede de aynı ayarlar gerekir).
 #if !defined(BOARD_HAS_PSRAM) || !defined(CONFIG_SPIRAM_MODE_OCT)
 #error "Arduino IDE > Tools > PSRAM: OPI PSRAM secilmeli (ayarlar varsayilana donmus olabilir)"
+#endif
+// Kartın flaşı QIO. "OPI 80MHz" seçilirse yazılım flaşı sekizli kipe geçirmeye çalışır ve setup'a gelmeden takılır.
+// 26 Kasım: kablosuz yüklenen 2.9.13 setup'a gelmeden takıldı, bekçi resetledi; en güçlü şüphe bu ayar (kesin değil).
+#if !defined(CONFIG_ESPTOOLPY_FLASHMODE_QIO)
+#error "Arduino IDE > Tools > Flash Mode: QIO 80MHz secilmeli (ayarlar varsayilana donmus olabilir)"
 #endif
 // Bölüm tablosu her durumda bu klasördeki partitions.csv'den gelir; menüdeki seçim yalnızca IDE'nin boyut
 // sınırını belirler (Custom: sınırı tablo koyar; eski 3 MB seçimi, yazılım 3 MB'ı geçince "too big" der).
@@ -97,20 +125,32 @@ class EspTransport : public WsTransport {
  public:
   bool open(const char *host, uint16_t port, uint32_t timeoutMs) override {
     client.stop();
+    tlsYedekBirak();                             // iki TLS tamponuna yer (2.9.1)
+    tlsYedekOturum(true);
     client.useBuiltinCACertBundle();
     client.setHandshakeTimeout(timeoutMs / 1000 ? timeoutMs / 1000 : 1);
     if (!client.connect(host, port, (int32_t)timeoutMs)) {
       char e[120] = "";
       client.lastError(e, sizeof(e));
-      Log.printf("[ağ] TLS bağlantısı kurulamadı: %s (iç RAM boş %u KB, en büyük blok %u KB)\n", e[0] ? e : "(ayrıntı yok)",
+      Log.printf("[ağ] TLS bağlantısı kurulamadı: %s (iç RAM boş %u KB, en büyük blok %u KB%s)\n", e[0] ? e : "(ayrıntı yok)",
                  (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
-                 (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
+                 (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024), tlsPsramda() ? "; TLS PSRAM'de" : "");
       client.stop();
+      tlsYedekOturum(false);
+      if (tlsSonuc(false))
+        Log.printf("[bellek] UYARI: TLS PSRAM'de art arda %d kez kurulamadı; bu açılışta iç RAM düzenine dönüldü (TLS yedeği: %s). "
+                   "Sürerse config.h'de TLS_PSRAM 0 yap.\n", TLS_PSRAM_HATA_SINIRI, tlsYedekAl() ? "ayrıldı" : "AYRILAMADI");
+      tlsYedekAl();
       return false;
     }
+    tlsSonuc(true);
     return true;
   }
-  void close() override { client.stop(); }
+  void close() override {
+    client.stop();
+    tlsYedekOturum(false);
+    tlsYedekAl();                                // oturum bitti: yedeği uyandırma motoru kurulmadan geri al
+  }
   bool connected() override { return client.connected(); }
   int available() override { return client.available(); }
   int read(uint8_t *buf, size_t n) override {
@@ -141,11 +181,191 @@ static EspTransport transport;
 static Preferences prefs;
 
 static bool wifiUp = false;
+static volatile bool wifiUyuyor = false;        // boşta: WiFi güç tasarrufunda (ana döngü yazar)
+static volatile uint32_t wifiUpAt = 0;          // WiFi'nin en son bağlandığı an (açılış ölçümünün sonu için)
 static uint32_t lastStatus = 0;
 static uint32_t lastWifiKick = 0;
 static uint32_t lastRssi = 0;
 
+// ---------------------------------------------------------------- oda ısı ölçeri (2.9.4)
+// Ağ görevi okur ve yazar; bağlam ve sayfa yalnızca okur (kopya alırken yarım okuma olmasın diye kilitli).
+static portMUX_TYPE odaKilit = portMUX_INITIALIZER_UNLOCKED;
+static IsiOkuma odaOkuma;
+static uint32_t odaAlindi = 0;                   // millis; 0 = hiç okunmadı
+static volatile bool odaIstek = false;           // sayfadan "/oda": hemen tara
+// İşlev bildirimleri (Aşama 1): Arduino IDE bunları kendisi ekliyordu; ESP-IDF bu dosyayı düz C++ olarak derler.
+// Yeni bir işlev, kullanıldığı yerden sonra tanımlanıyorsa buraya da eklenmeli (yoksa ESP-IDF derlemesi durur).
+static size_t odaYazi(char *out, size_t cap, uint32_t *yasMs);
+static void deneyeAktar();
+static void buildSystemText(char *buf, size_t cap);
+static uint32_t hookNow();
+static uint32_t hookRnd();
+static void hookIdle();
+static void * hookAlloc(size_t n);
+static int32_t todayYmd();
+static UsageTally usageLoad();
+static void usagePrint(const UsageTally &u, const char *dayLabel);
+static void hookUsage(float seconds, bool userSpoke);
+static void bootChime();
+static uint32_t readyChime();
+static void wakeModeCommand();
+static void wakeEngineCommand();
+static void pumpBootChime();
+static void testTone(bool left, bool right);
+static void loudnessTest();
+static void micWatchToggle();
+static void pumpMicWatch();
+static void pumpMicHealth();
+static void warnIfKeyMissing();
+static void applyStoredVoice();
+static void voiceCommand(int step);
+static bool echoMeasureCommand();
+static void bargeInCommand();
+static void echoNlpCommand();
+static void transportToggleCommand();
+static void ramAsamaBitir();
+static void ramAsamaBasla(const char *ad);
+static void ayirmaHatasi(size_t boy, uint32_t caps, const char *yer);
+static void ayirmaHatasiYaz();
+static void agIsiBitir();
+static bool notAdimi();
+static void havaAdimi();
+static bool isiolcerAdimi();
+static void gundemTarih(int64_t t, char *out, size_t cap);
+static bool gundemAdimi();
+static void netTask(void *);
+static int64_t simdiEpoch();
+static int aracSes();
+static void aracSesAyarla(int v);
+static int aracParlaklik();
+static void aracParlaklikAyarla(int v);
+static uint32_t aracMs();
+static bool aracAyar(const char *ad, const char *deger, char *msg, size_t cap);
+static void aracDurum(char *out, size_t cap);
+static void panelNot(void *c, int id, int32_t ymd, char kaynak, const char *metin);
+static void panelZaman(void *c, int id, char tur, const char *etiket, int64_t vakit);
+static size_t panelDurum(char *out, size_t cap);
+static void panelArac(const char *ad, const char *args, char *out, size_t cap);
+static void hookTool(const char *name, const char *args, char *out, size_t cap);
+static void hookLine(bool user, const char *text);
+static void hookHeard(const char *t);
+static void buildBackendText(char *buf, size_t cap);
+static void alarmZili();
+static void pumpZamanlayici();
+static void pumpKayitOlay();
+static void pumpOrnek();
+static uyornek::Kayit ornek;                  // uyandırma örneği kaydı (2.9.31; aşağıda)
+static volatile bool ornekBitti = false;      // ağ görevi: kayıt doldu (özet ana döngüde yazılır)
+static uint32_t ornekNo = 0;                  // açılıştan beri kayıt sayısı (saat yoksa dosya adında)
+static void pumpBostaGuc();
+static void pumpKayit();
+static char * yaziTamponu();
+static void printMemory();
+static bool slashCommand(const char *q);
+static void printHelp();
+static void handleCommand(char c);
+static void serialCommands();
+static void otaStarting();
+static void otaProgress(int pct);
+static void otaFinished(bool ok);
+static void netTick();
+static void pumpButton();
+static void modemPingOk(esp_ping_handle_t h, void *);
+static void modemPingKayip(esp_ping_handle_t, void *);
+static void modemPingBaslat();
+static void tcpPencereYaz();
+static void pumpStatus();
+static void gorevSatiri(bool sadeceAl);
+static void resolveUi();
+static void lowBatteryShutdown();
+static void maintenanceLoop(const char *screen, const char *const *lines, int nLines);
+static void wifiUyandir();
+static void logMemBeforeConnect();
+void setup();
+static void pumpKisma();
+void loop();
+
+// Son okumanın tek satırlık hali; yoksa ya da ISIOLCER_ESKI_MS'den eskiyse 0
+static size_t odaYazi(char *out, size_t cap, uint32_t *yasMs) {
+  portENTER_CRITICAL(&odaKilit);
+  IsiOkuma o = odaOkuma;
+  uint32_t al = odaAlindi;
+  portEXIT_CRITICAL(&odaKilit);
+  if (cap) out[0] = 0;
+  uint32_t yas = millis() - al;
+  if (!al || yas > ISIOLCER_ESKI_MS) return 0;
+  if (yasMs) *yasMs = yas;
+  return isiolcerYazi(o, out, cap);
+}
+
+// ---------------------------------------------------------------- WebRTC deneme programı (2.9.6)
+// firmware/nova_webrtc_deneme ayrı bir ESP-IDF programı; panelden "Yazılım yükle" ile bu karta yüklenince
+// WiFi'yi, anahtarı ve ses ayarını buradan (NVS, "deneme" alanı) okur. Kart yeniden başlayınca Nova geri gelir.
+// Değer değişmedikçe yazılmaz (flaşı yıpratmasın). Anahtar zaten yazılımın içinde düz duruyor; burada da öyle.
+// 2.9.7: yazılamazsa (NVS dolu) kayda yazılır; deneme programının son kaydı da burada okunup basılır.
+static void deneyeAktar() {
+  Preferences d;
+  if (!d.begin("deneme", false)) {
+    Log.println("[deneme] UYARI: NVS'te \"deneme\" alanı açılamadı; WebRTC deneme programı WiFi'yi ve anahtarı bulamaz");
+    return;
+  }
+  bool ok = true;
+  auto yaz = [&](const char *ad, const char *v) {
+    if (d.getString(ad, "") != v && !d.putString(ad, v)) ok = false;
+  };
+  yaz("ssid", WIFI_SSID);
+  yaz("pass", WIFI_PASS);
+#ifdef OPENAI_API_KEY
+  if (OPENAI_API_KEY[0]) yaz("key", OPENAI_API_KEY);
+#endif
+#ifdef OTA_PASS
+  yaz("panel", OTA_PASS);                          // deneme sayfasının şifresi aynı
+#endif
+  // ESP-IDF'e geçiş (2.9.17): kişisel profil de buraya. Gerçek secrets.h ve kisisel.h yalnızca kullanıcının
+  // bilgisayarında; konteynerde onlarsız derlenen ESP-IDF sürümü WiFi'yi, anahtarı, şifreyi ve profili buradan okur.
+  size_t kn = strlen(KISISEL), kVar = 0;
+  if (kn) {
+    kVar = d.isKey("kisisel") ? d.getBytesLength("kisisel") : 0;
+    bool ayni = false;
+    if (kVar == kn) {
+      char *t = (char *)ps_malloc(kn);
+      ayni = t && d.getBytes("kisisel", t, kn) == kn && memcmp(t, KISISEL, kn) == 0;
+      free(t);
+    }
+    if (!ayni && d.putBytes("kisisel", KISISEL, kn) != kn) ok = false;
+  }
+  // WebRTC deneme programı kendi kaydının sonunu buraya bırakır (kart Nova'ya dönünce kaybolmasın)
+  size_t n = d.isKey("kayit") ? d.getBytesLength("kayit") : 0;
+  if (n) {
+    char *b = (char *)ps_malloc(n + 1);
+    if (b && d.getBytes("kayit", b, n) == n) {
+      b[n] = 0;
+      Log.printf("[deneme] ---- WebRTC deneme programının son kaydı (%u B) ----\n", (unsigned)n);
+      for (char *p = b; *p;) {
+        char *e = strchr(p, '\n');
+        if (e) *e = 0;
+        if (*p) Log.printf("[deneme] | %s\n", p);
+        if (!e) break;
+        p = e + 1;
+      }
+      Log.println("[deneme] ---- deneme kaydının sonu ----");
+    }
+    free(b);
+    d.remove("kayit");
+  }
+  d.end();
+  nvs_stats_t st;
+  if (nvs_get_stats(nullptr, &st) == ESP_OK)
+    Log.printf("[deneme] WiFi, anahtar, panel şifresi ve kişisel profil (%u B) NVS'te %s (WebRTC deneme programı ve "
+               "ESP-IDF sürümü okur; NVS: %u / %u kayıt dolu)\n",
+               (unsigned)kn, ok ? "hazır" : "YAZILAMADI", (unsigned)st.used_entries, (unsigned)st.total_entries);
+}
+
 // ---------------------------------------------------------------- modele verilen bağlam
+// Panelden seçilen konuşma hızı ve enerjisi (2.9.5, sestarzi.h): talimata satır olarak eklenir.
+// Ağ görevi okur, araç (panel) yazar; tek int olduğu için kilit gerekmez.
+static volatile int sesHiz = sestarzi::NORMAL, sesEnerji = sestarzi::NORMAL;
+
 static void buildSystemText(char *buf, size_t cap) {
   static const char *const GUN[7] = {"Pazar", "Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi"};
   char when[96] = "";
@@ -160,12 +380,33 @@ static void buildSystemText(char *buf, size_t cap) {
     return;
   }
   size_t o = (size_t)n;
+  // 2.9.6: model ayarı tahmin etmesin (22 Kasım: "araya girme ayarım kapalı sanırım" dedi, açıktı).
+  n = snprintf(buf + o, cap - o, "\nAraya girme ayarı (oturum açılırken): %s Sonradan değiştiyse cihaz durumundan öğren.",
+               linkBargeIn() ? "açık; sen konuşurken de kullanıcıyı duyuyorsun."
+                             : "kapalı; sen konuşurken mikrofon kapalı, kullanıcıyı ancak sustuğunda duyuyorsun.");
+  if (n > 0 && (size_t)n < cap - o) o += (size_t)n;
+  else buf[o] = 0;
+  {
+    char st[256];
+    if (sestarzi::talimat(sesHiz, sesEnerji, st, sizeof(st))) {
+      n = snprintf(buf + o, cap - o, "%s", st);
+      if (n > 0 && (size_t)n < cap - o) o += (size_t)n;
+    }
+  }
   static char *ek = nullptr;                     // 1 KB, PSRAM'de
   const size_t EK = 1024;
   if (!psLazy(ek, EK)) return;
   if (havaYazi(ek, EK, millis())) {
     n = snprintf(buf + o, cap - o, "\n\n%s Hava sorulursa bunu kullan; başka bir yer ya da üç günden sonrası sorulursa arka sisteme sor.", ek);
     if (n > 0 && (size_t)n < cap - o) o += (size_t)n;
+  }
+  {
+    char oda[96];
+    uint32_t yas = 0;
+    if (odaYazi(oda, sizeof(oda), &yas)) {
+      n = snprintf(buf + o, cap - o, "\n\nOdanın içi (masadaki ısı ölçer, %u dk önce): %s.", (unsigned)(yas / 60000), oda);
+      if (n > 0 && (size_t)n < cap - o) o += (size_t)n;
+    }
   }
   int64_t t = time(nullptr) > 1700000000 ? (int64_t)time(nullptr) : 0;
   static char *gb = nullptr;                     // gündem bloğu (PSRAM)
@@ -289,6 +530,19 @@ static uint32_t readyChime() {
   }
   spkMarkEnd();
   return 140;
+}
+
+// 2.9.32: uyandırma motoru: özel model (microWakeWord) <-> Espressif (WakeNet). Bir sonraki kurulumda geçerli.
+static void wakeEngineCommand() {
+  if (!wakeOzelVar()) {
+    Log.println("[komut] özel uyandırma modeli bu yazılımda yok; Espressif modeli kullanılıyor");
+    return;
+  }
+  int e = wakeEngine() == WAKE_ENG_OZEL ? WAKE_ENG_ESPRESSIF : WAKE_ENG_OZEL;
+  wakeSetEngine(e);
+  prefs.putInt("wakeEng", e);
+  linkWakeRearm();
+  Log.printf("[komut] uyandırma motoru: %s\n", wakeEngineName(e));
 }
 
 static void wakeModeCommand() {
@@ -524,18 +778,97 @@ static void echoNlpCommand() {
   Log.printf("[komut] yankı silme NLP: %s (sonraki oturumda geçerli; sırayla normal -> güçlü -> kapalı)\n", echoNlpName(next));
 }
 
+// 'T': WebRTC <-> WebSocket geçişi (2.9.26; yalnızca uykudayken ve WebRTC derlemesinde)
+static void transportToggleCommand() {
+#ifdef NOVA_RTC
+  if (linkState() != LINK_IDLE) {
+    Log.println("[bağ] taşıma yalnızca uykudayken değiştirilir (önce oturumu kapat)");
+    return;
+  }
+  if (!rtcHazir) {
+    Log.println("[bağ] WebRTC hazır değil; WebSocket kullanılıyor");
+    return;
+  }
+  rtcSecili = !rtcSecili;
+  prefs.putBool("rtc", rtcSecili);
+  linkTasimaIste(rtcSecili ? &rtcTasima : nullptr);
+  Log.printf("[bağ] taşıma değiştirildi: %s (bir sonraki oturumda geçerli)\n", rtcSecili ? "WebRTC" : "WebSocket");
+#else
+  Log.println("[bağ] bu derleme yalnızca WebSocket içerir");
+#endif
+}
+
 // Hava durumu boştayken ağ görevinde çekilir. Şifreli bağlantı iç RAM ister: uyandırma motoru birkaç saniye kalkar.
 static uint32_t havaSonDeneme = 0;
 static uint32_t notSonDeneme = 0;
-static volatile uint32_t oturumBittiAt = 0;      // ana döngü yazar: son oturumun kapandığı an
+static volatile uint32_t oturumBittiAt = 0;      // ağ görevi yazar: son oturumun kapandığı an (2.9.9'a kadar ana döngü)
+
+// ---------------------------------------------------------------- iç RAM ölçümü (2.9.4)
+// "Açılıştan beri en düşük" değer açılıştaki bir düşüşle kirleniyordu (28 Ekim kaydı: daha hiçbir bağlantı
+// açılmadan ~790 bayt). Artık her aşama kendi en düşüğünü yazar: açılış, her oturum, her arka plan işi (not,
+// hava, gündem, ısı ölçer). ESP-IDF bu değeri bölge bölge tutup topluyor; bölgeler en düşüğe farklı anlarda
+// inebildiği için gerçek değer yazılandan yüksek olabilir, düşük olamaz. Asıl tehlike işareti başarısız
+// ayırmadır: o da ayrıca sayılır. Hepsi ağ görevinde çalışır (açılışın başı hariç: o sırada görev yok).
+static const char RAM_ACILIS[] = "açılış (WiFi bağlanıp 5 sn geçene kadar)";
+static const char RAM_OTURUM[] = "oturum";
+// 2.9.9 (inceleme A2/A3): en dar an boşta bekleme (uyandırma motoru + varsa TLS yedeği). Oturum ya da arka plan
+// işi bitince başlar, bir sonrakinin başında yazılır.
+static const char RAM_BOSTA[] = "boşta";
+static const char *ramAsama = nullptr;
+static uint32_t ramAsamaAt = 0;
+static size_t ramAsamaBos = 0, ramAsamaBlok = 0;
+
+static void ramAsamaBitir() {
+  if (!ramAsama) return;
+  size_t mn = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
+  heap_caps_monitor_local_minimum_free_size_stop();
+  Log.printf("[bellek] %s: iç RAM en düşük %u B (başta boş %u KB, en büyük blok %u KB; %u ms)\n", ramAsama, (unsigned)mn,
+             (unsigned)(ramAsamaBos / 1024), (unsigned)(ramAsamaBlok / 1024), (unsigned)(millis() - ramAsamaAt));
+  ramAsama = nullptr;
+}
+static void ramAsamaBasla(const char *ad) {
+  ramAsamaBitir();
+  ramAsamaBos = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+  ramAsamaBlok = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+  if (heap_caps_monitor_local_minimum_free_size_start() != ESP_OK) return;
+  ramAsama = ad;
+  ramAsamaAt = millis();
+}
+
+// Başarısız bellek ayırma: kayıt kesmede değil, bu sayaçla ana döngüde yazılır
+static volatile uint32_t ayirmaHata = 0, ayirmaHataBoy = 0, ayirmaHataCaps = 0;
+static const char *volatile ayirmaHataYer = nullptr;
+static void ayirmaHatasi(size_t boy, uint32_t caps, const char *yer) {
+  ayirmaHata = ayirmaHata + 1;
+  ayirmaHataBoy = (uint32_t)boy;
+  ayirmaHataCaps = caps;
+  ayirmaHataYer = yer;
+}
+static void ayirmaHatasiYaz() {
+  static uint32_t yazilan = 0;
+  uint32_t n = ayirmaHata;
+  if (n == yazilan) return;
+  bool ic = (ayirmaHataCaps & MALLOC_CAP_SPIRAM) == 0;
+  Log.printf("[bellek] UYARI: bellek ayrılamadı (%u kez, açılıştan beri %u): son istek %u B, %s, %s\n", (unsigned)(n - yazilan),
+             (unsigned)n, (unsigned)ayirmaHataBoy, ic ? "iç RAM" : "PSRAM", ayirmaHataYer ? ayirmaHataYer : "?");
+  yazilan = n;
+}
 
 // Cihazın kendi şifreli bağlantısı için hazırlık: uyandırma motoru kalkar, WiFi uyanır. false: oturum açıldı.
-static bool agIsiBasla() {
+// ad: iç RAM ölçümünde aşamanın adı
+static bool agIsiBasla(const char *ad, bool wifiUyansin = true) {
   linkSetNetBusy(true);
   linkLoop();                                    // uyandırma motoru kalksın (iç RAM bağlantıya kalsın)
   if (linkState() != LINK_IDLE) { linkSetNetBusy(false); return false; }
-  wifiUyandir();
+  if (wifiUyansin) wifiUyandir();
+  ramAsamaBasla(ad);
   return true;
+}
+static volatile bool agIsiBitti = false;        // ağ görevi yazar, ana döngü okur (2.9.9)
+static void agIsiBitir() {
+  ramAsamaBasla(RAM_BOSTA);                      // işin satırını yazar, boşta ölçümü başlar
+  linkSetNetBusy(false);
+  agIsiBitti = true;                             // ekran kısıksa ana döngü WiFi'yi yeniden tasarrufa alır
 }
 
 // Oturum sonu not çıkarma (hafızanın emniyet ağı): oturum kapandıktan 2 sn sonra, boştayken
@@ -544,10 +877,10 @@ static bool notAdimi() {
   if (!notBekliyor() || !wifiUp || otaActive || yankiOlcuyor || linkState() != LINK_IDLE) return false;
   if (now - oturumBittiAt < 2000 || (notSonDeneme && now - notSonDeneme < 60000)) return false;
   notSonDeneme = now;
-  if (!agIsiBasla()) return true;
+  if (!agIsiBasla("not çıkarma")) return true;
   char rapor[700];
   bool bitti = notCikar(todayYmd(), rapor, sizeof(rapor));
-  linkSetNetBusy(false);
+  agIsiBitir();
   if (bitti) notSonDeneme = 0;
   Log.printf("[hafıza] konuşmadan: %s (%u ms)%s\n", rapor, (unsigned)(millis() - now), bitti ? "" : "; bir dakika sonra yeniden denenecek");
   return true;
@@ -567,10 +900,10 @@ static void havaAdimi() {
   uint32_t al = havaAlindiMs();
   if (al && now - al < HAVA_YENILE_MS) return;
   havaSonDeneme = now;
-  if (!agIsiBasla()) return;
+  if (!agIsiBasla("hava")) return;
   char err[80];
   bool ok = havaCek(err, sizeof(err));
-  linkSetNetBusy(false);
+  agIsiBitir();
   if (ok) {
     char b[700];
     havaYazi(b, sizeof(b), millis());
@@ -580,6 +913,56 @@ static void havaAdimi() {
   } else {
     Log.printf("[hava] alınamadı: %s (%u dk sonra yeniden denenecek)\n", err, (unsigned)(HAVA_TEKRAR_MS / 60000));
   }
+#endif
+}
+
+// Oda ısı ölçeri: boştayken ISIOLCER_TEKRAR_MS'de bir, Bluetooth birkaç saniye kurulup kaldırılır.
+// Bluetooth kurulamazsa (iç RAM) iki denemeden sonra yeniden başlatılana kadar bırakılır; "/oda" yine dener.
+static bool isiolcerAdimi() {
+#if ISIOLCER_ACIK
+  static uint32_t sonDeneme = 0;
+  static int kurulamadi = 0;
+  uint32_t now = millis();
+  bool istek = odaIstek;
+  if (!wifiUp || otaActive || yankiOlcuyor || linkState() != LINK_IDLE) return false;
+  if (!istek) {
+    if (now < 30000 || kurulamadi >= 2) return false;
+    if (sonDeneme && now - sonDeneme < ISIOLCER_TEKRAR_MS) return false;
+  }
+  odaIstek = false;
+  sonDeneme = now | 1;
+  // WiFi uyandırılmaz: Bluetooth açıkken WiFi'nin güç tasarrufunda olması ESP-IDF'in önerisi
+  if (!agIsiBasla("ısı ölçer", false)) return true;
+  WiFi.setSleep(true);
+  size_t bos = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+  IsiOkuma o;
+  char rapor[220];
+  bool ok = false;
+  if (bos < ISIOLCER_MIN_IC_RAM) {
+    snprintf(rapor, sizeof(rapor), "atlandı: iç RAM %u KB boş, Bluetooth için en az %u KB gerekli", (unsigned)(bos / 1024),
+             (unsigned)(ISIOLCER_MIN_IC_RAM / 1024));
+  } else {
+    ok = isiolcerTara(ISIOLCER_SURE_MS, o, rapor, sizeof(rapor));
+    if (!ok && strstr(rapor, "kurulamadı")) kurulamadi++;
+    else kurulamadi = 0;
+  }
+  agIsiBitir();
+#if BOSTA_WIFI_UYKU
+  if (!wifiUyuyor) WiFi.setSleep(false);        // ekran kısılmadıysa eski hali
+#else
+  WiFi.setSleep(false);
+#endif
+  if (ok) {
+    portENTER_CRITICAL(&odaKilit);
+    odaOkuma = o;
+    odaAlindi = millis() | 1;
+    portEXIT_CRITICAL(&odaKilit);
+  }
+  Log.printf("[oda] %s (%u ms)%s\n", rapor, (unsigned)(millis() - now),
+             kurulamadi >= 2 ? "; Bluetooth bir sonraki açılışa kadar kapalı (\"/oda\" ile yine denenir)" : "");
+  return true;
+#else
+  return false;
 #endif
 }
 
@@ -607,9 +990,9 @@ static bool gundemAdimi() {
   if (gundemBekliyor()) {
     if (now - gundemSonDeneme < GUNDEM_YOKLA_MS) return false;
     gundemSonDeneme = now;
-    if (!agIsiBasla()) return true;
+    if (!agIsiBasla("gündem (yoklama)")) return true;
     int r = gundemYokla(t, hata, sizeof(hata));
-    linkSetNetBusy(false);
+    agIsiBitir();
     if (r > 0) {
       gundemHata = 0;
       kaydetGundem = true;
@@ -624,11 +1007,11 @@ static bool gundemAdimi() {
   int64_t son = gundemVakti() > gundemAtla ? gundemVakti() : gundemAtla;
   if (!gundemZamani(son, t, YEREL_SAAT_FARKI)) return false;
   gundemSonDeneme = now;
-  if (!agIsiBasla()) return true;
+  if (!agIsiBasla("gündem (istek)")) return true;
   char tarih[64];
   gundemTarih(t, tarih, sizeof(tarih));
   int r = gundemBaslat(t, tarih, hata, sizeof(hata));
-  linkSetNetBusy(false);
+  agIsiBitir();
   if (r > 0) {
     gundemSonDeneme = now;                       // ilk yoklama GUNDEM_YOKLA_MS sonra
     Log.printf("[gündem] istendi (%u ms); arka planda hazırlanıyor\n", (unsigned)(millis() - now));
@@ -645,17 +1028,35 @@ static bool gundemAdimi() {
 #endif
 }
 
+static TaskHandle_t netH = nullptr;
+static void oturumSonu();
 static void netTask(void *) {
+  bool oturumda = false;
+  bool notBekle = false;
   for (;;) {
+    // 2.9.23 (inceleme A6): bekleyen not çıkarma varken uyandırma motorunu 1,5. sn'de kurup 2,0. sn'de kaldırma
+    bool notHazir = notBekliyor() && wifiUp && !otaActive && !yankiOlcuyor && !notSonDeneme &&
+                    linkState() == LINK_IDLE && millis() - oturumBittiAt < 3000;
+    if (notHazir != notBekle) {
+      notBekle = notHazir;
+      linkSetNetBusy(notHazir);
+    }
     linkLoop();
-    if (!notAdimi() && !gundemAdimi()) havaAdimi();
+    bool aktif = linkState() != LINK_IDLE;
+    if (oturumda && !aktif) {
+      if (ramAsama == RAM_OTURUM) ramAsamaBasla(RAM_BOSTA);
+      oturumSonu();
+    }
+    oturumda = aktif;
+    if (ramAsama == RAM_ACILIS && ((wifiUpAt && millis() - wifiUpAt > 5000) || millis() > 60000)) ramAsamaBasla(RAM_BOSTA);
+    if (!notAdimi() && !gundemAdimi() && !isiolcerAdimi()) havaAdimi();
     vTaskDelay(pdMS_TO_TICKS(linkState() == LINK_IDLE ? 20 : (transport.available() > 0 ? 1 : 2)));
   }
 }
 // ---------------------------------------------------------------- cihaz araçları (Aşama 5)
 // Arka modelin çağırdığı araçlar ağ görevinde çalışır. Kalıcı kayıt (prefs) ve ekran ana döngüde yapılır.
 static volatile bool kaydetSes = false;
-static volatile int kaydetAraya = -1, kaydetUyandirma = -1, kaydetSesTonu = -1;
+static volatile int kaydetAraya = -1, kaydetUyandirma = -1, kaydetSesTonu = -1, kaydetHiz = -1, kaydetEnerji = -1;
 static volatile int istenenParlaklik = -1;        // araç parlaklık istedi: ana döngü uygular ve saklar
 static int normalParlaklik = DEFAULT_BRIGHTNESS;  // kullanıcının seçtiği parlaklık (boşta kısılınca buna döner)
 
@@ -708,6 +1109,19 @@ static bool aracAyar(const char *ad, const char *deger, char *msg, size_t cap) {
     snprintf(msg, cap, "Konuşma sesi %s yapıldı; bir sonraki konuşmada geçerli olacak.", VOICES[i]);
     return true;
   }
+  // Konuşma hızı ve enerjisi (2.9.5): panelden gelir; modelin araç tanımında yok
+  if (!strcmp(ad, "speech_pace") || !strcmp(ad, "speech_energy")) {
+    bool hiz = !strcmp(ad, "speech_pace");
+    int v = hiz ? sestarzi::hizCoz(d) : sestarzi::enerjiCoz(d);
+    if (v < 0) {
+      snprintf(msg, cap, "Hata: değer %s olmalı.", hiz ? "slow, normal ya da fast" : "calm, normal ya da lively");
+      return false;
+    }
+    if (hiz) { sesHiz = v; kaydetHiz = v; } else { sesEnerji = v; kaydetEnerji = v; }
+    snprintf(msg, cap, "Konuşma %s %s; bir sonraki konuşmada geçerli olacak.", hiz ? "hızı" : "enerjisi",
+             hiz ? sestarzi::hizAdi(v) : sestarzi::enerjiAdi(v));
+    return true;
+  }
   snprintf(msg, cap, "Hata: '%s' diye bir ayar yok.", ad);
   return false;
 }
@@ -726,18 +1140,15 @@ static void aracDurum(char *out, size_t cap) {
            "konuşma sesi: %s; saat %s; kurulu zamanlayıcı/alarm: %d; hafızada %d not; yazılım %s.",
            pil, wq, rssi, spkGetVolume(), normalParlaklik, wakeModeName(wakeMode()), linkBargeIn() ? "açık" : "kapalı",
            linkVoiceName(), saat, hafiza::zamanlayiciSayisi(), hafiza::notSayisi(), FW_VERSION);
+  char oda[96];
+  uint32_t yas = 0;
+  size_t n = strlen(out);
+  if (odaYazi(oda, sizeof(oda), &yas) && n < cap)
+    snprintf(out + n, cap - n, " Oda (ısı ölçer, %u dk önce): %s.", (unsigned)(yas / 60000), oda);
 }
 
 // ---------------------------------------------------------------- nova.local paneli
-// Sayfanın /durum isteği: cihazın o anki hali tek JSON'da. Büyük olduğu için belleği PSRAM'den alır.
-struct PsJsonAlloc : ArduinoJson::Allocator {
-  void *allocate(size_t n) override { return psAlloc(n); }
-  void deallocate(void *p) override { free(p); }
-  void *reallocate(void *p, size_t n) override {
-    void *q = heap_caps_realloc(p, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    return q ? q : realloc(p, n);
-  }
-};
+// Sayfanın /durum isteği: cihazın o anki hali tek JSON'da. Büyük olduğu için belleği PSRAM'den alır (ortak psJsonAlloc, 2.9.23).
 
 static void panelNot(void *c, int id, int32_t ymd, char kaynak, const char *metin) {
   JsonObject o = ((JsonArray *)c)->add<JsonObject>();
@@ -763,8 +1174,7 @@ static void panelZaman(void *c, int id, char tur, const char *etiket, int64_t va
 }
 
 static size_t panelDurum(char *out, size_t cap) {
-  static PsJsonAlloc al;
-  JsonDocument d(&al);
+  JsonDocument d(psJsonAlloc());
   uint32_t now = millis();
   d["v"] = FW_VERSION;
   d["dk"] = now / 60000;
@@ -785,9 +1195,31 @@ static size_t panelDurum(char *out, size_t cap) {
   d["ses"] = spkGetVolume();
   d["parlak"] = normalParlaklik;
   d["uyan"] = wakeMode();
+  d["uyanMotor"] = wakeEngine();            // 2.9.32: 1 özel model, 0 Espressif
+  d["uyanOzel"] = wakeOzelVar();
+  d["ekrDma"] = prefs.getBool("ekrDma", false);   // 2.9.32: istenen (yeniden başlayınca)
+  d["ekrDmaAcik"] = uiDma();                      // şu an
   d["araya"] = linkBargeIn();
   d["yankiOlcu"] = echoDelaySamples() >= 0;
+  d["kayit"] = echoRecOn();                 // teşhis kaydı (2.9.6)
+  d["kayitDonuk"] = echoRecFrozen();        // 2.9.11: bir olayda donduruldu, indirilmeyi bekliyor
+  d["kayitSn"] = ECHO_KAYIT_SN;
+  d["ornek"] = (int)ornek.durum;            // uyandırma örneği (2.9.31): 0 yok, 1 kaydediliyor, 2 indirilebilir
+  d["ornekSoz"] = ornek.sozlu;
+  d["ornekSn"] = (int)(ornek.n / MIC_RATE);
+  d["ornekTop"] = UYANMA_ORNEK_SN;
+  d["ornekDuy"] = ornek.duyulan;
+  d["ornekIndi"] = ornek.indirildi;
+  d["nlp"] = echoNlpName(echoGetNlp());
   d["sesTonu"] = linkVoiceName();
+  d["tasima"] = linkTasimaAdi();
+#ifdef NOVA_RTC
+  d["rtcVar"] = rtcHazir;
+#else
+  d["rtcVar"] = false;
+#endif
+  d["hiz"] = (int)sesHiz;
+  d["enerji"] = (int)sesEnerji;
   d["anahtar"] = linkKeyPresent();
   JsonArray sv = d["sesler"].to<JsonArray>();
   for (int i = 0; i < VOICE_N; i++) sv.add(VOICES[i]);
@@ -806,6 +1238,15 @@ static size_t panelDurum(char *out, size_t cap) {
       go["m"] = gundemMetni();
     }
     if (havaYazi(b, 1800, now)) d["hava"] = (const char *)b;
+    {
+      char oda[96];
+      uint32_t yas = 0;
+      if (odaYazi(oda, sizeof(oda), &yas)) {
+        char ob[128];
+        snprintf(ob, sizeof(ob), "%s (%u dk önce)", oda, (unsigned)(yas / 60000));
+        d["oda"] = (const char *)ob;
+      }
+    }
     free(b);
   }
   UsageTally u = usageLoad();
@@ -846,15 +1287,13 @@ static void hookTool(const char *name, const char *args, char *out, size_t cap) 
 }
 static void hookLine(bool user, const char *text) { notKonusmaEkle(user, text); }
 
-// Oturum kapanınca konuşma not çıkarmaya sıraya alınır
-static void pumpOturumSonu() {
-  static LinkState onceki = LINK_IDLE;
-  LinkState s = linkState();
-  if (onceki != LINK_IDLE && s == LINK_IDLE) {
-    oturumBittiAt = millis();
-    if (notOturumBitti()) Log.println("[hafıza] konuşma bitti; kalıcı notlar birkaç saniye içinde çıkarılacak");
-  }
-  onceki = s;
+// Oturum kapanınca konuşma not çıkarmaya sıraya alınır. 2.9.9: ağ görevinde (netTask) çağrılır. Konuşmayı
+// biriktiren (hookLine), sıraya alan ve modele yollayan (notAdimi) artık aynı görev: kilit gerekmez.
+// Önceden ana döngüdeydi; ağ görevi kapanışı ondan önce görüp eski metni yollarken ana döngü yeni konuşmayı
+// "bekleyen"e ekliyor, istek dönünce bekliyor=false oluyor, ikinci konuşmadan not çıkmıyordu (inceleme B1).
+static void oturumSonu() {
+  oturumBittiAt = millis();
+  if (notOturumBitti()) Log.println("[hafıza] konuşma bitti; kalıcı notlar birkaç saniye içinde çıkarılacak");
 }
 
 // Yerel yedek: "sesi kıs / aç / yüzde 40 yap" modeli beklemeden uygulanır
@@ -942,7 +1381,6 @@ static void pumpZamanlayici() {
 
 // ---------------------------------------------------------------- boşta güç: ekran kısılır, WiFi tasarrufa geçer
 static bool kisik = false;
-static volatile bool wifiUyuyor = false;
 static uint32_t bostaBasi = 0;
 static void bostaUyan() {
   bostaBasi = millis();
@@ -953,6 +1391,131 @@ static void bostaUyan() {
   WiFi.setSleep(false);
 #endif
 }
+// ---------------------------------------------------------------- uyandırma örneği kaydı (2.9.31)
+// Özel "Hey Nova" modelinin eğitimi için: uykudayken uyandırma motoruna giden ses (uyanma_ornek.h) UYANMA_ORNEK_SN
+// saniye PSRAM'e yazılır, panelden /uyanma.wav olarak indirilir. Kayıt sürerken hazır model sözü duyarsa oturum
+// açılmaz, saniyesi kayda yazılır (hazır modelin kaçırma oranı). Tampon ilk kayıtta ayrılır; indirildikten sonra
+// açılan ilk oturumda ya da kayıt bittikten UYANMA_ORNEK_TUT_MS sonra bırakılır.
+
+static void hookIdleAudio(const int16_t *pcm, size_t n, bool heard) {
+  if (ornek.durum != uyornek::KAYIT) return;
+  if (heard) {
+    int32_t ms = ornek.duyuldu(MIC_RATE);
+    if (ms >= 0)
+      Log.printf("[uyan] örnek kaydında %.1f. sn: %s \"Hey Nova\" duydu (%u. kez; kayıt sürdüğü için oturum açılmadı)\n",
+                 ms / 1000.0f, wakeEngineName(wakeEngine()), (unsigned)ornek.duyulan);
+  }
+  if (ornek.yaz(pcm, n)) ornekBitti = true;
+}
+static bool hookWakeCountOnly() { return ornek.durum == uyornek::KAYIT; }
+
+static void ornekAdi(char *ad, size_t cap) {
+  int64_t t = simdiEpoch();
+  const char *tur = ornek.sozlu ? "heynova" : "sozsuz";
+  if (t) {
+    int y, a, g, sa, dk, hg;
+    hafiza::yerelTakvim(t, &y, &a, &g, &sa, &dk, &hg);
+    snprintf(ad, cap, "nova_%s_%04d%02d%02d_%02d%02d.wav", tur, y, a, g, sa, dk);
+  } else {
+    snprintf(ad, cap, "nova_%s_%u.wav", tur, (unsigned)ornekNo);
+  }
+}
+
+static void ornekOzet(const char *nasil) {
+  char ad[64];
+  ornekAdi(ad, sizeof(ad));
+  float sn = ornek.n / (float)MIC_RATE;
+  if (ornek.sozlu)
+    Log.printf("[uyan] örnek kaydı %s (\"Hey Nova\", %.1f sn): %s %u kez duydu | seviye %.0f dBFS, tepe %%%d, "
+               "kırpılan %u örnek | panelde \"İndir\": %s\n", nasil, sn, wakeEngineName(wakeEngine()), (unsigned)ornek.duyulan, ornek.seviyeDb(),
+               (int)(ornek.tepe * 100L / 32767), (unsigned)ornek.kirpik, ad);
+  else
+    Log.printf("[uyan] örnek kaydı %s (sözsüz, %.1f sn): %s %u kez yanlış uyandı | seviye %.0f dBFS, tepe %%%d, "
+               "kırpılan %u örnek | panelde \"İndir\": %s\n", nasil, sn, wakeEngineName(wakeEngine()), (unsigned)ornek.duyulan, ornek.seviyeDb(),
+               (int)(ornek.tepe * 100L / 32767), (unsigned)ornek.kirpik, ad);
+}
+
+static void ornekKomut(bool sozlu) {
+  if (ornek.durum == uyornek::KAYIT) {
+    ornek.durdur(millis());
+    if (ornek.durum == uyornek::HAZIR) ornekOzet("durduruldu");
+    else Log.println("[uyan] örnek kaydı durduruldu (boş)");
+    return;
+  }
+  if (linkState() != LINK_IDLE) {
+    Log.println("[uyan] örnek kaydı yalnızca uykudayken (oturum kapalıyken) yapılır");
+    return;
+  }
+  if (!ornek.baslat(sozlu, (uint32_t)UYANMA_ORNEK_SN * MIC_RATE, hookAlloc)) {
+    Log.printf("[uyan] HATA: örnek kaydı için %u KB PSRAM ayrılamadı\n", (unsigned)(UYANMA_ORNEK_SN * MIC_RATE * 2 / 1024));
+    return;
+  }
+  ornekNo++;
+  ornekBitti = false;
+  if (sozlu)
+    Log.printf("[uyan] örnek kaydı başladı (\"Hey Nova\", %d sn): sözü her 2-3 sn'de bir, normal sesinle söyle\n", UYANMA_ORNEK_SN);
+  else
+    Log.printf("[uyan] örnek kaydı başladı (sözsüz, %d sn): \"Hey Nova\" deme; konuş, televizyon ya da müzik açık olabilir\n",
+               UYANMA_ORNEK_SN);
+}
+
+static uint32_t panelOrnekAl(const int16_t **veri, char *ad, size_t cap) {
+  if (ornek.durum != uyornek::HAZIR || !ornek.buf) return 0;
+  *veri = ornek.buf;
+  ornekAdi(ad, cap);
+  return ornek.n;
+}
+static void panelOrnekIndi() { ornek.indirildi = true; }
+
+// 2.9.32: özel uyandırma modelinin işlemci süresi ve gördüğü en yüksek olasılık; uykudayken ilk 2 dk'da bir, sonra 10 dk'da bir
+static void pumpUyanOlcum() {
+  static uint32_t son = 0, sayi = 0;
+  uint32_t now = millis();
+  if (linkState() != LINK_IDLE) { son = now; return; }
+  if (now - son < (sayi < 1 ? 120000UL : 600000UL)) return;
+  son = now;
+  char b[200];
+  if (wakeOlcum(b, sizeof(b))) { sayi++; Log.printf("[uyan] %s\n", b); }
+}
+
+static void pumpOrnek() {
+  if (ornekBitti) {
+    ornekBitti = false;
+    ornek.bittiMs = millis();
+    ornekOzet("bitti");
+  }
+  if (ornek.durum == uyornek::KAYIT && linkState() != LINK_IDLE) {    // BOOT, alarm, bildirim: oturum açıldı
+    ornek.durdur(millis());
+    if (ornek.durum == uyornek::HAZIR) ornekOzet("oturum açıldığı için durdu");
+  }
+  if (ornek.durum == uyornek::HAZIR && ornek.buf &&
+      ((ornek.indirildi && linkState() != LINK_IDLE) || millis() - ornek.bittiMs > (uint32_t)UYANMA_ORNEK_TUT_MS)) {
+    bool indi = ornek.indirildi;
+    ornek.birak(free);
+    Log.printf("[uyan] örnek kaydının tamponu bırakıldı (%s)\n", indi ? "indirilmişti" : "indirilmeden süresi doldu");
+  }
+  if (ornek.durum == uyornek::BOS && ornek.buf && linkState() != LINK_IDLE) ornek.birak(free);
+}
+
+// 2.9.11: teşhis kaydı açıkken Nova'nın sözü kesilince ya da kendi sesi yazıya dökülünce kayıt KAYIT_OLAY_MS sonra
+// dondurulur: WAV o anı içerir (23 Kasım 18:59: kayıt oturum sessizlikle kapandıktan sonra indirildi; 15 sn'nin
+// 13'ü sessizlikti). Panelden indirilince kayıt kaldığı yerden sürer; indirilene kadar yeni olay üstüne yazmaz.
+static void pumpKayitOlay() {
+  static uint32_t sonOlay = 0, dondurAt = 0;
+  uint32_t o = linkOlaySayaci();
+  if (!echoRecOn() || echoRecFrozen()) { sonOlay = o; dondurAt = 0; return; }
+  if (o != sonOlay) {
+    sonOlay = o;
+    if (!dondurAt) dondurAt = (millis() + KAYIT_OLAY_MS) | 1;
+  }
+  if (dondurAt && (int32_t)(millis() - dondurAt) >= 0) {
+    dondurAt = 0;
+    echoRecFreeze();
+    Log.println("[yankı] teşhis kaydı donduruldu (Nova'nın sözü kesildi ya da kendi sesi duyuldu): panelde \"Dört iz\"i indir; "
+                "indirince kayıt sürer");
+  }
+}
+
 static void pumpBostaGuc() {
   uint32_t now = millis();
   int ip = istenenParlaklik;
@@ -965,6 +1528,17 @@ static void pumpBostaGuc() {
   }
   bool bos = linkState() == LINK_IDLE && !otaActive && wifiUp && !notifyAt;
   if (!bos) { bostaUyan(); return; }
+#if BOSTA_WIFI_UYKU
+  // 2.9.9: hava/gündem/not işi WiFi'yi uyandırıyordu; ekran kısık kaldığı için yeniden tasarrufa geçilmiyor,
+  // bir sonraki konuşmaya kadar WiFi tam güçte kalıyordu (inceleme B3). İş bitince geri alınır.
+  if (agIsiBitti) {
+    agIsiBitti = false;
+    if (kisik && !wifiUyuyor) {
+      WiFi.setSleep(true);
+      wifiUyuyor = true;
+    }
+  }
+#endif
   if (BOSTA_KIS_MS == 0 || kisik || now - bostaBasi < (uint32_t)BOSTA_KIS_MS) return;
   kisik = true;
   uiSetBrightness(BOSTA_PARLAKLIK);
@@ -981,6 +1555,8 @@ static void pumpKayit() {
   if ((v = kaydetAraya) >= 0) { kaydetAraya = -1; prefs.putBool("barge", v == 1); }
   if ((v = kaydetUyandirma) >= 0) { kaydetUyandirma = -1; prefs.putInt("wake", v); }
   if ((v = kaydetSesTonu) >= 0) { kaydetSesTonu = -1; prefs.putInt("vglive", v); }
+  if ((v = kaydetHiz) >= 0) { kaydetHiz = -1; prefs.putInt("spHiz", v); }
+  if ((v = kaydetEnerji) >= 0) { kaydetEnerji = -1; prefs.putInt("spEnerji", v); }
   if (kaydetGundem) {                            // son gündem: yeniden başlayınca boşuna yeniden çekilmesin
     kaydetGundem = false;
     prefs.putString("gundem", gundemMetni());
@@ -1025,6 +1601,13 @@ static bool slashCommand(const char *q) {
   } else if (!strncmp(q, "/iptal ", 7)) {
     hafiza::iptal(q + 7, msg, 6144);
     Log.printf("[hafıza] %s\n", msg);
+  } else if (!strncmp(q, "/oda", 4) && (q[4] == 0 || q[4] == ' ' || q[4] == '\n' || q[4] == '\r')) {
+#if ISIOLCER_ACIK
+    odaIstek = true;
+    Log.println("[oda] ısı ölçer taranacak (Nova boştayken, birkaç saniye)");
+#else
+    Log.println("[oda] ısı ölçer kapalı (config.h: ISIOLCER_ACIK 0)");
+#endif
   } else {
     printMemory();
   }
@@ -1039,7 +1622,13 @@ static void printHelp() {
   Log.println("[komut] sesle kapatma: \"görüşürüz\", \"hoşça kal\", \"oturumu bitir\" gibi bir söz; Nova cevabını bitirince oturum kapanır");
   Log.println("[komut] u = GPT-Live ücret sayacı (bugün ve sayaç başından beri; kartın hafızasında tutulur)");
   Log.println("[komut] a = yankı ölçümü (buluta bağlanmaz, 3 sn hışırtı çalar), e = araya girme aç/kapa");
+  Log.println("[komut] E = yankı silme NLP (normal / güçlü / kapalı), T = WebRTC / WebSocket seç (uykudayken)");
+  Log.println("[komut] K = teşhis kaydı aç/kapa (panelden WAV olarak indirilir)");
+  Log.println("[komut] U = \"Hey Nova\" örnek kaydı, Y = sözsüz örnek kaydı (uykudayken, UYANMA_ORNEK_SN sn; tekrar basınca durur)");
+  Log.println("[komut] n = uyandırma hassasiyeti, N = uyandırma motoru (özel model / Espressif modeli)");
+  Log.println("[komut] D = ekran DMA aç/kapa (deneme; yeniden başlatınca geçerli)");
   Log.println("[komut] H = hafıza ve zamanlayıcılar; sayfada yazıyla: /unut 3, /unut hepsi, /iptal 2");
+  Log.println("[komut] sayfada yazıyla: /oda = oda ısı ölçerini şimdi tara");
   Log.println("[komut] + / - = ses, t = iki amfi, l = sol, r = sağ, m = mikrofon testi, ? = bu liste");
   Log.println("[komut] g = gürlük testi: en yüksek temiz seviyede kısa melodi (uzaktan dinlemek için)");
   Log.println("[komut] c = mikrofonları canlı izle (arıza bulma: LED yeşil = var, kırmızı = yok)");
@@ -1062,9 +1651,20 @@ static void handleCommand(char c) {
     case 'b': linkButton(); break;
     case 's': linkSay("Merhaba Nova, kendini bir cümleyle tanıt."); break;
     case 'n': wakeModeCommand(); break;
+    case 'N': wakeEngineCommand(); break;
+    case 'D': {                                  // 2.9.32: ekran DMA (deneme), yeniden başlayınca geçerli
+      bool on = !prefs.getBool("ekrDma", false);
+      prefs.putBool("ekrDma", on);
+      Log.printf("[komut] ekran DMA: %s (yeniden başlatınca geçerli; şu an %s)\n", on ? "açık" : "kapalı", uiDma() ? "açık" : "kapalı");
+      break;
+    }
     case 'a': echoMeasureCommand(); break;
     case 'e': bargeInCommand(); break;
     case 'E': echoNlpCommand(); break;
+    case 'T': transportToggleCommand(); break;
+    case 'K': echoRecSet(!echoRecOn()); break;
+    case 'U': ornekKomut(true); break;
+    case 'Y': ornekKomut(false); break;
     case 'H': printMemory(); break;
     case 'u': {
       UsageTally u = usageLoad();
@@ -1138,7 +1738,10 @@ static void netTick() {
   bool up = WiFi.status() == WL_CONNECTED;
   if (up && !wifiUp) {
     wifiUp = true;
+    wifiUpAt = millis() | 1;
     Log.printf("[ağ] WiFi bağlandı: %s (%d dBm)\n", WiFi.localIP().toString().c_str(), WiFi.RSSI());
+    modemPingBaslat();
+    tcpPencereYaz();
     configTime(3 * 3600, 0, "pool.ntp.org", "time.google.com");     // Türkiye saati (UTC+3)
     NetOtaHooks oh;
     oh.start = otaStarting;
@@ -1147,6 +1750,11 @@ static void netTick() {
     NetPanelHooks ph;
     ph.durum = panelDurum;
     ph.arac = panelArac;
+    ph.kayitDondur = echoRecFreeze;
+    ph.kayitOku = echoRecRead;
+    ph.kayitBirak = echoRecResume;
+    ph.ornekAl = panelOrnekAl;
+    ph.ornekIndi = panelOrnekIndi;
     netSetPanel(ph);
     netStart(oh);                                // yalnızca ilk bağlantıda kurulur
     if (netEnabled()) {                          // kablo takılı değilken adresi görmek için
@@ -1185,19 +1793,157 @@ static void pumpButton() {
   }
 }
 
+// ---------------------------------------------------------------- modem pingi (2.9.2, teşhis)
+// Oturumda ping saniyelerce uzayınca gecikme evin ağından mı (WiFi, modem) yoksa dışarıdan mı (servis
+// sağlayıcı, OpenAI) diye ayırmak için modeme 2 sn'de bir ICMP ping. [durum] satırına yazılır; davranışı değiştirmez.
+static esp_ping_handle_t modemPing = nullptr;
+static volatile uint32_t modemRtt = 0, modemRttMax = 0, modemOk = 0, modemLost = 0;
+static void modemPingOk(esp_ping_handle_t h, void *) {
+  uint32_t t = 0;
+  esp_ping_get_profile(h, ESP_PING_PROF_TIMEGAP, &t, sizeof(t));
+  modemRtt = t;
+  if (t > modemRttMax) modemRttMax = t;
+  modemOk = modemOk + 1;
+}
+static void modemPingKayip(esp_ping_handle_t, void *) { modemLost = modemLost + 1; }
+static void modemPingBaslat() {
+  if (modemPing) return;
+  esp_ping_config_t c = ESP_PING_DEFAULT_CONFIG();
+  if (!ipaddr_aton(WiFi.gatewayIP().toString().c_str(), &c.target_addr)) return;
+  c.count = ESP_PING_COUNT_INFINITE;
+  c.interval_ms = 2000;
+  c.timeout_ms = 1500;
+  esp_ping_callbacks_t cb = {};
+  cb.on_ping_success = modemPingOk;
+  cb.on_ping_timeout = modemPingKayip;
+  if (esp_ping_new_session(&c, &cb, &modemPing) == ESP_OK) {
+    esp_ping_start(modemPing);
+    Log.printf("[ağ] modem pingi başladı (%s, 2 sn'de bir)\n", WiFi.gatewayIP().toString().c_str());
+  } else {
+    modemPing = nullptr;
+  }
+}
+
+// lwIP kütüphanesinin gerçekten kullandığı TCP penceresi (2.9.3). Değer derlenmiş kütüphaneden okunur
+// (başlık dosyasından değil): Arduino'nun hazır kütüphanesinde 5760/5744, yeniden derlenmişte 32768/16384.
+static void tcpPencereYaz() {
+  LOCK_TCPIP_CORE();
+  struct tcp_pcb *p = tcp_new();
+  unsigned wnd = p ? (unsigned)p->rcv_wnd : 0, snd = p ? (unsigned)p->snd_buf : 0;
+  if (p) tcp_abort(p);
+  UNLOCK_TCPIP_CORE();
+  Log.printf("[ağ] TCP alma penceresi %u B, gönderme tamponu %u B (%s)\n", wnd, snd,
+             wnd >= 16384 ? "büyütülmüş lwIP" : "Arduino'nun hazır lwIP'si: kötü ağda ses geride kalabilir");
+}
+
 static void pumpStatus() {
   uint32_t now = millis();
   bool active = linkState() != LINK_IDLE;
   if (now - lastStatus < (active ? STATUS_INTERVAL_MS : 6 * STATUS_INTERVAL_MS)) return;   // uykuda 30 sn'de bir
   lastStatus = now;
   if (!linkVerbose()) return;
-  Log.printf("[durum] pil %.2fV %%%d | wifi %d dBm | mik L=%u R=%u (%s) | bellek %u, PSRAM %u\n",
-                batVolts(), batPercent(), WiFi.RSSI(), micLevelLeft(), micLevelRight(), micDiagText(),
-                (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getFreePsram());
+  char modem[64] = "";
+  if (modemPing) {
+    snprintf(modem, sizeof(modem), " | modem %u ms, en çok %u (%u cevap, %u kayıp)", (unsigned)modemRtt,
+             (unsigned)modemRttMax, (unsigned)modemOk, (unsigned)modemLost);
+    // 2.9.8: modeme ping (evin içi) normalde 1-15 ms. Yüzlerce ms ise gecikme evin WiFi'sinde ya da modemde
+    // (kalabalık kanal, ağı dolduran başka cihaz), internette değil. Dakikada en çok bir kez yazılır.
+    static uint32_t yavasYazildi = 0;
+    if (active && modemRttMax >= MODEM_YAVAS_MS && (!yavasYazildi || now - yavasYazildi > 60000)) {
+      yavasYazildi = now;
+      Log.printf("[ağ] ev ağı yavaş: modeme ping en çok %u ms (normali 1-15 ms), WiFi %d dBm. Gecikme evin içinde "
+                 "(WiFi kanalı, modem, ağı dolduran başka cihaz); Nova seni geç ve parça parça duyabilir\n",
+                 (unsigned)modemRttMax, WiFi.RSSI());
+    }
+    modemRttMax = 0;
+  }
+  // 2.9.4: "iç RAM en düşük" yerine en büyük blok; en düşük değer artık aşama aşama [bellek] satırlarında
+  Log.printf("[durum] pil %.2fV %%%d | wifi %d dBm%s | mik L=%u R=%u (%s) | bellek %u (en büyük blok %u), PSRAM %u\n",
+                batVolts(), batPercent(), WiFi.RSSI(), modem, micLevelLeft(), micLevelRight(), micDiagText(),
+                (unsigned)ESP.getFreeHeap(), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                (unsigned)ESP.getFreePsram());
   if (active) linkPrintStats();
-  char eb[280];
-  if (echoStatusText(eb, sizeof(eb))) Log.printf("[yankı] %s\n", eb);
-  if (uiStatsText(eb, sizeof(eb))) Log.printf("[ekran] %s\n", eb);
+  // 2.9.12: 280 B'ta [yankı] satırı kesiliyordu. Tampon PSRAM'de, bir kez ayrılır (yalnızca loop'tan çağrılır).
+  static const size_t EB_N = 640;
+  static char *eb = nullptr;
+  if (!eb) eb = (char *)heap_caps_malloc(EB_N, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!eb) return;
+  if (echoStatusText(eb, EB_N)) Log.printf("[yankı] %s\n", eb);
+  if (uiStatsText(eb, EB_N, true)) Log.printf("[ekran] %s\n", eb);
+  static uint32_t lastStack = 0;
+  if (!lastStack || now - lastStack >= 30000) {
+    lastStack = now;
+    uint32_t playB = 0, micB = 0;
+    audioStackFree(&playB, &micB);
+    uint32_t netB = netH ? (uint32_t)uxTaskGetStackHighWaterMark(netH) : 0;
+    uint32_t uiB = uiStackFree();
+    uint32_t loopB = (uint32_t)uxTaskGetStackHighWaterMark(nullptr);
+    Log.printf("[yığın] en az boş: net %u B, mik %u B, çal %u B, ekran %u B, döngü %u B\n",
+               (unsigned)netB, (unsigned)micB, (unsigned)playB, (unsigned)uiB, (unsigned)loopB);
+  }
+  // 2.9.30: görevlerin işlemci payı; oturumda 10 sn'de bir (ekranın takılmasında çekirdeği kimin tuttuğu)
+  static uint32_t lastGorev = 0;
+  if (active && (!lastGorev || now - lastGorev >= 10000)) {
+    gorevSatiri(!lastGorev);                     // oturumun ilk çağrısı yalnızca sayaçları alır
+    lastGorev = now;
+  } else if (!active) {
+    lastGorev = 0;
+  }
+}
+
+// Görevlerin işlemci payı (2.9.30): FreeRTOS çalışma süresi sayaçları (esp_timer, µs), bir önceki çağrıdan beri.
+// İlk çağrı yalnızca sayaçları alır. Yüzde, bir çekirdeğin tamamına göre (IDLE0/IDLE1 o çekirdeğin boşu).
+// ç0/ç1: görevin bağlı olduğu çekirdek; "-": bağsız (iki çekirdekte de koşabilir).
+static void gorevSatiri(bool sadeceAl) {
+  static const int EN = 48;
+  struct Onceki { TaskHandle_t h; uint32_t t; };
+  static TaskStatus_t *dizi = nullptr;
+  static Onceki *onceki = nullptr;
+  static int oncekiN = 0;
+  static uint32_t oncekiToplam = 0;
+  static char *satir = nullptr;
+  if (!dizi) dizi = (TaskStatus_t *)heap_caps_malloc(sizeof(TaskStatus_t) * EN, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!onceki) onceki = (Onceki *)heap_caps_malloc(sizeof(Onceki) * EN, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!satir) satir = (char *)heap_caps_malloc(512, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!dizi || !onceki || !satir) return;
+  uint32_t toplam = 0;
+  UBaseType_t n = uxTaskGetSystemState(dizi, EN, &toplam);
+  if (!n) return;
+  uint32_t gecen = toplam - oncekiToplam;
+  if (!sadeceAl && oncekiToplam && gecen >= 1000000) {
+    struct Pay { int i; uint32_t d; };
+    Pay pay[EN];
+    int pn = 0;
+    uint32_t bos0 = 0, bos1 = 0;
+    for (UBaseType_t i = 0; i < n; i++) {
+      uint32_t d = dizi[i].ulRunTimeCounter;
+      for (int k = 0; k < oncekiN; k++)
+        if (onceki[k].h == dizi[i].xHandle) { d = dizi[i].ulRunTimeCounter - onceki[k].t; break; }
+      const char *ad = dizi[i].pcTaskName;
+      if (!strcmp(ad, "IDLE0")) { bos0 = d; continue; }
+      if (!strcmp(ad, "IDLE1")) { bos1 = d; continue; }
+      pay[pn++] = {(int)i, d};
+    }
+    for (int a = 1; a < pn; a++) {
+      Pay p = pay[a];
+      int b = a - 1;
+      while (b >= 0 && pay[b].d < p.d) { pay[b + 1] = pay[b]; b--; }
+      pay[b + 1] = p;
+    }
+    int o = snprintf(satir, 512, "[görev] son %u sn işlemci: ç0 boş %%%u, ç1 boş %%%u |", (unsigned)((gecen + 500000) / 1000000),
+                     (unsigned)((uint64_t)bos0 * 100 / gecen), (unsigned)((uint64_t)bos1 * 100 / gecen));
+    for (int a = 0; a < pn && a < 12 && o > 0 && o < 480; a++) {
+      uint32_t yuzde10 = (uint32_t)((uint64_t)pay[a].d * 1000 / gecen);
+      if (yuzde10 < 5) break;                    // %0,5'in altı yazılmaz
+      BaseType_t c = dizi[pay[a].i].xCoreID;
+      o += snprintf(satir + o, 512 - o, " %s %u.%u%s", dizi[pay[a].i].pcTaskName, (unsigned)(yuzde10 / 10),
+                    (unsigned)(yuzde10 % 10), c == 0 ? "(ç0)" : c == 1 ? "(ç1)" : "(-)");
+    }
+    if (o > 0) Log.printf("%s\n", satir);
+  }
+  oncekiN = 0;
+  for (UBaseType_t i = 0; i < n && oncekiN < EN; i++) onceki[oncekiN++] = {dizi[i].xHandle, dizi[i].ulRunTimeCounter};
+  oncekiToplam = toplam;
 }
 
 
@@ -1280,9 +2026,21 @@ static void wifiUyandir() {
 
 static void logMemBeforeConnect() {
   wifiUyandir();                                // ağ görevinde, bağlanmadan hemen önce
-  Log.printf("[bellek] bağlanmadan önce iç RAM: boş %u KB, en büyük blok %u KB\n",
-             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
-             (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
+  tlsYedekBirak();
+  // 2.9.9: yoklama ölçülen aşamanın dışında (inceleme A3); 3 x 17 KB'lık deneme ayırması oturumun en düşüğünü
+  // bozuyordu. TLS PSRAM'deyse iç RAM bloğu sayılmaz, PSRAM'in en büyük bloğu yazılır.
+  if (tlsPsramda()) {
+    Log.printf("[bellek] bağlanmadan önce iç RAM: boş %u KB, en büyük blok %u KB | PSRAM en büyük blok %u KB (TLS orada)\n",
+               (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+               (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024),
+               (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) / 1024));
+  } else {
+    // TLS iki ayrı ~16,7 KB'lık blok ister; 17 KB'lık kaç blok ayrılabildiği de yazılır (2'den azsa bağlanamaz)
+    Log.printf("[bellek] bağlanmadan önce iç RAM: boş %u KB, en büyük blok %u KB, 17 KB'lık blok %d\n",
+               (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+               (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024), tlsBlokSay());
+  }
+  if (ramAsama != RAM_OTURUM) ramAsamaBasla(RAM_OTURUM);   // bağlantı yenilemede ölçüm sürer
 }
 
 // ---------------------------------------------------------------- setup / loop
@@ -1298,14 +2056,40 @@ void setup() {
   Log.printf("\n=== Nova V2 firmware %s (nova_live: modele doğrudan) ===\n", FW_VERSION);
   Log.printf("PSRAM: %s | çekirdek %s\n", psramFound() ? "var" : "YOK (Tools > PSRAM > OPI PSRAM seç)", ESP_ARDUINO_VERSION_STR);
   netBootReport();
+#ifdef NOVA_KIMLIK_NVS
+  kimlikYukle();
+  Log.printf("[kimlik] ESP-IDF derlemesi: kimlik NVS'ten okundu: WiFi \"%s\", anahtar %u karakter, panel şifresi %s, "
+             "kişisel profil %u B\n", kimlikSsid(), (unsigned)strlen(kimlikKey()), kimlikPanel()[0] ? "var" : "YOK",
+             (unsigned)strlen(kimlikKisisel()));
+#endif
+  heap_caps_register_failed_alloc_callback(ayirmaHatasi);
+  Log.printf("[bellek] setup başında iç RAM: boş %u KB, şimdiye dek en düşük %u B\n",
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
+  ramAsamaBasla(RAM_ACILIS);
+#if TLS_PSRAM
+  if (tlsPsramKur()) Log.println("[bellek] TLS belleği PSRAM'de (2.9.9); TLS yedeği tutulmuyor");
+  else
+#endif
+  // Şifreli bağlantı için iç RAM'de iki blok, bellek henüz dağılmamışken (2.9.1)
+  Log.printf("[bellek] TLS yedeği: %s\n", tlsYedekAl() ? "2 x 17 KB ayrıldı" : "AYRILAMADI");
 
   prefs.begin("nova", false);
+  deneyeAktar();
   int vol = prefs.getInt("vol", DEFAULT_VOLUME);
   int bri = prefs.getInt("bri", DEFAULT_BRIGHTNESS);
 
   pinMode(PIN_BUTTON, INPUT_PULLUP);
   normalParlaklik = bri;
 
+  // 2.9.32: ekran DMA (deneme) panelden açılır; açıkken önceki çalışma çöktüyse kapatılır (2.9.30-31'deki çökme gibi)
+  bool ekrDma = prefs.getBool("ekrDma", false);
+  if (ekrDma && netCrashStreak() > 0) {
+    ekrDma = false;
+    prefs.putBool("ekrDma", false);
+    Log.println("[ekran] önceki çalışma beklenmedik şekilde bitti: ekran DMA'sı kapatıldı (panelde yeniden açılabilir)");
+  }
+  uiSetDma(ekrDma);
   uiBegin();
   uiSetBrightness(bri);
   uiSetState(UI_BOOT);
@@ -1342,6 +2126,8 @@ void setup() {
   hooks.bigAlloc = hookAlloc;
   hooks.readyChime = readyChime;
   hooks.beforeConnect = logMemBeforeConnect;
+  hooks.idleAudio = hookIdleAudio;
+  hooks.wakeCountOnly = hookWakeCountOnly;
   hooks.usage = hookUsage;
   hooks.echoCancel = micSetEchoCancel;
   hooks.echoActive = micEchoActive;
@@ -1383,16 +2169,33 @@ void setup() {
     if (u.sessions) usagePrint(u, "son kayıtlı gün");
   }
   wakeSetMode(prefs.getInt("wake", WAKE_DEFAULT_MODE));
+  wakeSetEngine(prefs.getInt("wakeEng", WAKE_ENG_OZEL));
   if (wakeBegin()) {
     hooks.wakeArm = wakeArm;
     hooks.wakeFeed = wakeFeed;
     linkSetWakeEnabled(wakeMode() != WAKE_OFF);
     uiSetBootHint(wakeMode() == WAKE_OFF);
-    Log.printf("[uyan] \"Hey Nova\": %s\n", wakeModeName(wakeMode()));
+    Log.printf("[uyan] \"Hey Nova\": %s, %s\n", wakeModeName(wakeMode()), wakeEngineName(wakeEngine()));
   }
   if (!linkBegin(&transport, hooks)) Log.println("[bağ] bellek ayrılamadı!");
+#ifdef NOVA_RTC
+  // WebRTC derlemesi (Aşama 4, 2.9.20; Aşama 6/7, 2.9.26): panelden ya da 'T' ile WebRTC <-> WebSocket seçilebilir.
+  {
+    wsTasima = linkTasimaKullan(&rtcTasima);
+    rtcHazir = rtcTasima.basla(wsTasima);
+    rtcSecili = prefs.getBool("rtc", true);
+    if (!rtcHazir || !rtcSecili) linkTasimaKullan(wsTasima);
+    Log.printf("[bağ] etkin taşıma: %s%s\n", linkTasimaAdi(), rtcHazir ? " (panelden ya da 'T' ile değişir)" : "");
+  }
+#endif
   applyStoredVoice();
-  Log.printf("[bağ] model: %s %s, ses %s\n", linkProviderName(), linkModelName(), linkVoiceName());
+  {
+    int h = prefs.getInt("spHiz", sestarzi::NORMAL), e = prefs.getInt("spEnerji", sestarzi::NORMAL);
+    sesHiz = sestarzi::gecerli(h) ? h : sestarzi::NORMAL;
+    sesEnerji = sestarzi::gecerli(e) ? e : sestarzi::NORMAL;
+  }
+  Log.printf("[bağ] model: %s %s, ses %s, konuşma hızı %s, enerji %s\n", linkProviderName(), linkModelName(),
+             linkVoiceName(), sestarzi::hizAdi(sesHiz), sestarzi::enerjiAdi(sesEnerji));
   // Yankı ölçümü ve araya girme (Aşama 3)
   int echoD = prefs.getInt("echoD", -1);
   if (echoD >= 0) {
@@ -1410,7 +2213,7 @@ void setup() {
   Log.printf("[ayarlar] uyandırma: %s | araya girme: %s | ses: %%%d | parlaklık: %%%d | konuşma sesi: %s\n",
              wakeModeName(wakeMode()), linkBargeIn() ? "açık" : "kapalı", spkGetVolume(), normalParlaklik, linkVoiceName());
   warnIfKeyMissing();
-  xTaskCreatePinnedToCore(netTask, "nova_net", 16384, nullptr, 4, nullptr, 0);
+  xTaskCreatePinnedToCore(netTask, "nova_net", 16384, nullptr, 4, &netH, 0);
 
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);               // ses için düşük gecikme
@@ -1421,8 +2224,20 @@ void setup() {
   Log.printf("[ağ] WiFi'ye bağlanılıyor: %s\n", WIFI_SSID);
 }
 
+// Net sözle Nova'nın sesi kısıldı (2.9.16): zamanıyla kayda, [sen] / [kapı] / söz kesildi satırlarının yanına.
+// Mikrofon görevi yazmaz (seri yazım yankı silmenin zamanlamasını bozmasın); burada sayaçtan okunur.
+static void pumpKisma() {
+  static uint32_t son = 0;
+  uint32_t k = echoDuckEvents();
+  if (k != son) {
+    son = k;
+    Log.println("[kapı] net söz: Nova'nın sesi kısıldı");
+  }
+}
+
 void loop() {
   static bool fine = false, confirmed = false;
+  ayirmaHatasiYaz();
   if (!fine && millis() > 60000) { fine = true; netStartedFine(); }                    // çökme sayacı sıfırlanır
   if (!confirmed && wifiUp && millis() > 20000) { confirmed = true; netConfirmFirmware(); }
   netLoop();
@@ -1433,9 +2248,12 @@ void loop() {
   pumpMicHealth();
   pumpMicWatch();
   pumpZamanlayici();
-  pumpOturumSonu();
   pumpBostaGuc();
+  pumpKayitOlay();
+  pumpOrnek();
+  pumpUyanOlcum();
   pumpKayit();
+  pumpKisma();
   pumpStatus();
   resolveUi();
   if (batIsLow()) lowBatteryShutdown();

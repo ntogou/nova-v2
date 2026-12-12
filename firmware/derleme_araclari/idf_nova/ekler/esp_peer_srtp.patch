@@ -1,0 +1,13 @@
+diff --git a/components/esp_peer/CMakeLists.txt b/components/esp_peer/CMakeLists.txt
+index df1d877..91750d3 100644
+--- a/components/esp_peer/CMakeLists.txt
++++ b/components/esp_peer/CMakeLists.txt
+@@ -19,7 +19,7 @@ set(PRIVATE_INC "./src")
+ idf_component_register(INCLUDE_DIRS ./include
+                        PRIV_INCLUDE_DIRS ${PRIVATE_INC}
+                        SRCS ${COMPONENT_SRCS}
+-                       PRIV_REQUIRES mbedtls esp-tls esp_netif)
++                       PRIV_REQUIRES mbedtls esp-tls esp_netif esp_libsrtp)
+ 
+ if(idf_ver_major GREATER_EQUAL 6)
+     target_compile_definitions(${COMPONENT_LIB} PRIVATE

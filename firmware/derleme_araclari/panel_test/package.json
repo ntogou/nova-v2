@@ -1,0 +1,6 @@
+{
+  "name": "nova-panel-test",
+  "private": true,
+  "description": "nova_tools/panel.html'in jsdom ile denenmesi (konteynerde)",
+  "dependencies": { "jsdom": "^24.1.3" }
+}

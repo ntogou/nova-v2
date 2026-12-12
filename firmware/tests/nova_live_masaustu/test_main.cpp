@@ -5,6 +5,10 @@
 #include "config.h"
 #include "audio.h"
 #include "gptlive.h"
+#include "tasima.h"
+#include "rtc_govde.h"
+#include "play_engine.h"
+#include "uyanma_ornek.h"
 #include <math.h>
 #include <string>
 #include <vector>
@@ -30,7 +34,8 @@ struct FakeServer : WsTransport {
   size_t rpos = 0;
   int opens = 0, audioMsgs = 0, setups = 0;
   uint32_t firstAudioAt = 0;
-  int pings = 0;
+  int pings = 0, lastRate = 0;
+  bool noPong = false;                 // ağ tıkalı: ping gider, pong gelmez
   std::vector<std::string> texts;
   void push(const std::string &msg) {
     std::string f;
@@ -46,9 +51,9 @@ struct FakeServer : WsTransport {
       lastSetup = m;
       CHECK(m.find("\"session.start\"") != std::string::npos, "ilk mesaj session.start degil: %.120s", m.c_str());
       {
-        char rate[32];
-        snprintf(rate, sizeof(rate), "\"rate\":%d", (int)GPTLIVE_AUDIO_RATE);
-        CHECK(m.find(rate) != std::string::npos, "kurulumda ses hizi %s yok", rate);
+        // Ses hızı: normalde GPTLIVE_AUDIO_RATE, kötü ağ kipinde 16000 (2.9.8)
+        lastRate = m.find("\"rate\":16000") != std::string::npos ? 16000 : m.find("\"rate\":24000") != std::string::npos ? 24000 : 0;
+        CHECK(lastRate != 0, "kurulumda ses hizi yok");
       }
       push("{\"type\":\"session.started\",\"session\":{\"id\":\"s1\"}}");
       return;
@@ -82,7 +87,7 @@ struct FakeServer : WsTransport {
       in.erase(0, p + 4 + len);
       if (op == 1) onMessage(pay);
       else if (op == 8) conn = false;
-      else if (op == 9) { pings++; rx += std::string("\x8a\x00", 2); }   // ping -> pong
+      else if (op == 9) { pings++; if (!noPong) rx += std::string("\x8a\x00", 2); }   // ping -> pong
     }
   }
   bool open(const char *, uint16_t, uint32_t) override {
@@ -146,6 +151,16 @@ static void hookSys(char *b, size_t cap) {
   snprintf(b + o, cap - o, "SON-ISARET");
 }
 static void *hookAlloc(size_t n) { return malloc(n); }
+// Uyandırma örneği kaydı (2.9.31): nova_live.ino'daki kancaların aynısı
+static uyornek::Kayit ornek;
+static int ornekDuyulan = 0, ornekParca = 0;
+static void fakeIdleAudio(const int16_t *pcm, size_t n, bool heard) {
+  ornekParca++;
+  if (ornek.durum != uyornek::KAYIT) return;
+  if (heard && ornek.duyuldu(MIC_RATE) >= 0) ornekDuyulan++;
+  ornek.yaz(pcm, n);
+}
+static bool fakeWakeCountOnly() { return ornek.durum == uyornek::KAYIT; }
 
 static void run(uint32_t ms) {
   uint32_t end = fakeNow + ms;
@@ -201,6 +216,23 @@ static std::string silentAudio(int ms) {
   for (int i = 0; i < GPTLIVE_AUDIO_RATE / 1000 * ms; i++) { int16_t v = (i / 2) & 1 ? 12 : -12; pcm += (char)(v & 255); pcm += (char)((v >> 8) & 255); }
   return b64(pcm);
 }
+// Verilen seviyede (kare dalga, RMS = amp) ses parçası
+static std::string levelAudio(int ms, int amp) {
+  std::string pcm;
+  for (int i = 0; i < GPTLIVE_AUDIO_RATE / 1000 * ms; i++) { int16_t v = (i / 6) & 1 ? amp : -amp; pcm += (char)(v & 255); pcm += (char)((v >> 8) & 255); }
+  return b64(pcm);
+}
+// Yazı geçerli UTF-8 mi (yarım harf yok)
+static bool utf8Gecerli(const std::string &t) {
+  for (size_t i = 0; i < t.size();) {
+    uint8_t c = (uint8_t)t[i];
+    size_t n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
+    if (!n || i + n > t.size()) return false;
+    for (size_t k = 1; k < n; k++) if (((uint8_t)t[i + k] & 0xC0) != 0x80) return false;
+    i += n;
+  }
+  return true;
+}
 // Kullanıcının sözü (yazısı) ve ardından Nova'nın sesli cevabı (yazısıyla)
 static void liveTurn(const char *user, const char *nova) {
   srv.push(std::string("{\"type\":\"session.input_transcript.delta\",\"delta\":\"") + user + "\"}");
@@ -231,7 +263,16 @@ static size_t textsWith(const char *k, size_t from = 0) {
 
 // Yankı silme kancaları (araya girme)
 extern int spkFlushes;
+extern int spkSoftFlushes;
+extern int spkLastFadeMs;
+extern int fakePrebuf;
+extern uint32_t fakeBufferedMs;
+extern uint32_t fakeNetHeldMs;
 extern size_t spkBytes;
+extern bool fakePlayStart;
+extern bool fakeIsPlaying;
+extern uint32_t fakeMicDrops;
+extern int16_t fakeMicAmp;
 static bool echoOn = false, echoWorks = true;
 static int echoOnCalls = 0, echoOffCalls = 0;
 static void fakeEchoCancel(bool on) { if (on) echoOnCalls++; else echoOffCalls++; echoOn = on; }
@@ -252,6 +293,7 @@ int main() {
   h.nowMs = hookNow; h.rnd = hookRnd; h.idle = hookIdle; h.systemText = hookSys; h.bigAlloc = hookAlloc;
   h.wakeArm = fakeWakeArm; h.wakeFeed = fakeWakeFeed; h.readyChime = fakeChime; h.beforeConnect = fakeBeforeConnect;
   h.usage = fakeUsage;
+  h.idleAudio = fakeIdleAudio; h.wakeCountOnly = fakeWakeCountOnly;
   h.echoCancel = fakeEchoCancel; h.echoActive = fakeEchoActive;
   h.toolsJson = TEST_TOOLS; h.tool = fakeTool; h.heard = fakeHeard; h.line = fakeLine; h.backendText = fakeBackend;
   CHECK(linkBegin(&srv, h), "linkBegin");
@@ -298,6 +340,43 @@ int main() {
   linkWakeRearm();
   run(200);
   CHECK(disarmCalls == d0 + 1 && armCalls == a0 + 1 && armed, "yeniden kurulmadi (%d/%d)", disarmCalls - d0, armCalls - a0);
+
+  printf("== 5b) uyandırma örneği kaydı: motora giden ses kaydedilir, duyulan söz oturum açmaz, sayılır\n");
+  {
+    extern int16_t fakeMicAmp;
+    int c0 = connects, p0 = ornekParca;
+    CHECK(ornek.baslat(true, 2 * MIC_RATE, hookAlloc), "kayit baslamadi");
+    run(500);
+    CHECK(ornekParca > p0 && ornek.durum == uyornek::KAYIT && ornek.n > 0, "kayda ses gelmedi (%u)", (unsigned)ornek.n);
+    wakeTrigger = true;
+    run(500);
+    CHECK(!wakeTrigger && ornekDuyulan == 1 && ornek.duyulan == 1, "duyulan soz sayilmadi (%d)", ornekDuyulan);
+    CHECK(linkState() == LINK_IDLE && connects == c0, "kayit surerken oturum acildi (%s)", linkStateName());
+    linkSetWakeEnabled(false);                      // motor kapalıyken de kayıt sürer
+    run(500);
+    CHECK(!armed && ornek.durum == uyornek::KAYIT, "motor kapaliyken kayit durdu");
+    uint32_t nKapali = ornek.n;
+    run(1500);
+    CHECK(ornek.durum == uyornek::HAZIR && ornek.n == ornek.kap && ornek.n > nKapali, "kayit dolmadi (%u / %u)",
+          (unsigned)ornek.n, (unsigned)ornek.kap);
+    int16_t bek = (int16_t)(fakeMicAmp * MIC_UPLINK_GAIN_Q8 >> 8);
+    CHECK(ornek.tepe == bek && ornek.kirpik == 0 && (ornek.buf[0] == bek || ornek.buf[0] == -bek),
+          "kayittaki seviye %d (beklenen %d; yukseltme uygulanmali)", ornek.tepe, bek);
+    CHECK(ornek.seviyeDb() > -40.0f && ornek.seviyeDb() < -30.0f, "seviye %.1f dBFS", ornek.seviyeDb());
+    CHECK(!fakeWakeCountOnly(), "kayit bitti ama soz hala yalnizca sayiliyor");
+    // Durdurma: yarıda kesilen kayıt indirilebilir kalır; tampon yeniden kullanılır
+    int16_t *tampon = ornek.buf;
+    CHECK(ornek.baslat(false, 2 * MIC_RATE, hookAlloc) && ornek.buf == tampon && ornek.n == 0, "ikinci kayit tamponu");
+    linkSetWakeEnabled(true);
+    linkWakeRearm();
+    run(300);
+    ornek.durdur(fakeNow);
+    CHECK(ornek.durum == uyornek::HAZIR && ornek.n > 0 && ornek.n < ornek.kap && !ornek.sozlu, "durdurulan kayit (%u)",
+          (unsigned)ornek.n);
+    ornek.birak(free);
+    CHECK(ornek.durum == uyornek::BOS && !ornek.buf, "birakilmadi");
+    CHECK(armed, "kayittan sonra motor kurulu degil");
+  }
 
   printf("== 6) bakım (kablosuz yükleme): oturum kapanır, uyandırma ve bağlanma durur\n");
   wakeTrigger = true;
@@ -412,7 +491,7 @@ int main() {
   linkSleep();
   CHECK(runUntil(LINK_IDLE, 3000), "uyumadi");
 
-  printf("== 15) araya girme açık: yankı silme kurulur, Nova konuşurken mikrofon gider, söz yazıya dökülünce Nova susar\n");
+  printf("== 15) araya girme açık: Nova konuşurken mikrofon gider; gerçek söz Nova'yı keser, onay sesi kesmez (2.9.7)\n");
   linkSetBargeIn(true);
   run(WAKE_HOLDOFF_MS + 300);
   int on0 = echoOnCalls, off0 = echoOffCalls;
@@ -426,27 +505,50 @@ int main() {
   a0 = srv.audioMsgs;
   run(400);
   CHECK(srv.audioMsgs > a0, "Nova konusurken mikrofon gitmedi");
+  // a) Gerçek söz: cihaz keser, turun kalan sesi çalınmaz, yeni cevap çalınır
   fl0 = spkFlushes;
-  novaSpeaks(1500, "dur bir saniye", 1200);            // cevabın başından ~1,9 sn sonra: araya girme
-  CHECK(spkFlushes > fl0 && logHas("araya girdin"), "soz kesilmedi (flush %d)", spkFlushes - fl0);
+  novaSpeaks(1500, "dur bir saniye", 1200);            // cevabın başından ~1,9 sn sonra
+  CHECK(spkFlushes > fl0 && logHas("söz kesildi (araya girdin: \"dur bir saniye\""), "gercek soz kesmedi (flush %d)", spkFlushes - fl0);
+  CHECK(logHas("hızlı kesme sayacı en çok 0 ms)"), "kesme satirinda hizli kesme sayaci yok");   // 2.9.28
   CHECK(linkState() == LINK_LISTEN || linkState() == LINK_THINK, "kesildikten sonra dinlemiyor (%s)", linkStateName());
   size_t b0 = spkBytes;
   novaSpeaks(300);                                     // turun gecikmeli gelen sesi atılmalı
   CHECK(spkBytes == b0, "kesilen turun sesi calindi (%zu bayt)", spkBytes - b0);
   run(1500);
-  novaSpeaks(500);                                     // yeni cevap: yeniden çalınır
-  CHECK(spkBytes > b0 && linkState() == LINK_SPEAK, "yeni cevap calinmadi");
-  // Cevabın ilk anlarında gelen yazı kullanıcının önceki sözünün geç parçasıdır: kesmez (17 Ekim'deki hata)
+  CHECK(logHas("üst üste konuşma: model söz geldikten "), "kesilen turda model olcumu yok");
+  // b) Onay sesi: kesmez, sesin hepsi çalınır; model sözünü sürdürür
+  b0 = spkBytes;
   fl0 = spkFlushes;
-  size_t cuts0 = logCount("araya girdin");
+  size_t k0 = logCount("söz kesildi (araya girdin");
+  novaSpeaks(4000, "hı hı", 1600);
+  CHECK(spkFlushes == fl0 && logCount("söz kesildi (araya girdin") == k0 && linkState() == LINK_SPEAK,
+        "hi hi Nova'yi kesti (%s)", linkStateName());
+  CHECK(spkBytes - b0 == (size_t)4000 * 48, "onay sirasinda ses calinmadi (%zu bayt)", spkBytes - b0);
+  run(4000);
+  CHECK(logCount("(sözüne devam etti)") >= 1, "devam eden konusma kayda yazilmadi");
+  // c) "Tamam." ve "Mm-hmm" de onay; d) önce onay, sonra gerçek kelime: ikincisinde keser
+  b0 = spkBytes;
+  novaSpeaks(1700);
+  novaSpeaks(400, "Tamam.", 100);
+  novaSpeaks(400, " Mm-hmm", 100);
+  CHECK(spkFlushes == fl0 && linkState() == LINK_SPEAK, "tamam / mm-hmm kesti");
+  novaSpeaks(400, " ama dur", 100);
+  CHECK(spkFlushes > fl0 && logHas("söz kesildi (araya girdin: \"Tamam. Mm-hmm ama dur\""), "onaydan sonra gelen gercek soz kesmedi");
+  run(1500);
+  linkPrintStats();
+  CHECK(logHas("| üst üste 3 ("), "durum satiri sayaci yanlis");
+  // Cevabın ilk anlarında gelen yazı kullanıcının önceki sözünün geç parçasıdır: kesmez (17 Ekim'deki hata)
+  novaSpeaks(300);
+  fl0 = spkFlushes;
+  size_t ov0 = logCount("Nova konuşurken söz geldi");
   novaSpeaks(600, "ın", 200);
-  CHECK(spkFlushes == fl0 && logCount("araya girdin") == cuts0 && linkState() == LINK_SPEAK,
-        "cevabin basinda gelen gec yazi cevabi kesti");
-  // Konuşma başlamadan önceki cümlenin parçaları 1,5 sn'yi aşsa da (araları <1,2 sn) cevabı kesmez ("Kestin dimi sen az" + " önce", 2.8.2)
+  CHECK(spkFlushes == fl0 && logCount("Nova konuşurken söz geldi") == ov0 && linkState() == LINK_SPEAK,
+        "cevabin basinda gelen gec yazi kesti");
+  // Konuşma başlamadan önceki cümlenin parçaları 1,5 sn'yi aşsa da (araları <1,2 sn) kesmez ("Kestin dimi sen az" + " önce", 2.8.2)
   novaSpeaks(700, " sen az", 400);
   novaSpeaks(600, " önce", 300);
-  CHECK(spkFlushes == fl0 && logCount("araya girdin") == cuts0 && linkState() == LINK_SPEAK,
-        "devam eden gec kullanici yazisi cevabi kesti");
+  CHECK(spkFlushes == fl0 && logCount("Nova konuşurken söz geldi") == ov0 && linkState() == LINK_SPEAK,
+        "devam eden gec kullanici yazisi kesti");
   run(3000);
   linkSleep();
   CHECK(runUntil(LINK_IDLE, 3000), "uyumadi");
@@ -739,6 +841,860 @@ int main() {
       CHECK(enc == b64(raw), "giden ses cevrilmis ya da bozuk (%u karakter, %u olmali)", (unsigned)enc.size(), (unsigned)b64(raw).size());
     }
     CHECK(gptlive::buildAudio(out, 100, fr, 1280) == 0, "sigmayan ses mesaji yazildi");
+  }
+
+  printf("== 26) ağ tıkanınca (ping 2 sn'yi aşıp sürüyor) kimse konuşmuyorken bağlantı yenilenir, geçmiş taşınır (2.9.2)\n");
+  {
+    run(WAKE_HOLDOFF_MS + 300);
+    linkWake();
+    CHECK(runUntil(LINK_LISTEN, 4000), "baglanmadi");
+    run(1500);
+    liveTurn("Yarın hava nasıl", "Güneşli, yirmi derece.");
+    CHECK(runUntil(LINK_LISTEN, 4000), "cevap bitmedi");
+    int s0 = srv.setups, c0 = chimes;
+    run(3000);
+    CHECK(srv.setups == s0, "ag normalken baglanti yenilendi");
+    srv.noPong = true;
+    run(8000);
+    CHECK(srv.setups == s0 + 1, "tikali agda baglanti yenilenmedi (%d)", srv.setups - s0);
+    CHECK(srv.lastSetup.find("Yarın hava nasıl") != std::string::npos, "yeni oturuma gecmis tasinmadi");
+    CHECK(srv.lastRate == 16000 && logHas("kötü ağ kipi: Nova'nın sesi 16 kHz'e indi"), "kotu ag kipine gecmedi (hiz %d)", srv.lastRate);
+    CHECK(chimes == c0, "yenilemede hazir sesi caldi");
+    CHECK(logHas("bağlantı yenileniyor"), "yenileme kayitta yok");
+    CHECK(runUntil(LINK_LISTEN, 4000), "yenilemeden sonra dinlemeye donmedi");
+    run(15000);                                  // ağ hâlâ tıkalı: bekleme süresi dolmadan yeniden yenilemez
+    CHECK(srv.setups == s0 + 1, "bekleme suresinde yine yenilendi (%d)", srv.setups - s0);
+    srv.noPong = false;
+    // 16 kHz'te gelen ses 24 kHz'e çevrilip çalınır
+    size_t sb = spkBytes;
+    novaSpeaks(500);
+    CHECK(spkBytes > sb, "kotu ag kipinde ses calinmadi");
+    run(3000);
+    linkPrintStats();
+    CHECK(logHas("| ses 16 kHz |"), "durum satirinda ses hizi yok");
+    linkSleep();
+    CHECK(runUntil(LINK_IDLE, 3000), "uyumadi");
+    // Süre dolmadan açılan yeni oturum da 16 kHz; süre dolunca 24 kHz'e döner
+    run(WAKE_HOLDOFF_MS + 300);
+    linkWake();
+    CHECK(runUntil(LINK_LISTEN, 4000), "baglanmadi");
+    CHECK(srv.lastRate == 16000, "kotu ag suresi icinde yeni oturum 16 kHz degil (%d)", srv.lastRate);
+    linkSleep();
+    CHECK(runUntil(LINK_IDLE, 3000), "uyumadi");
+    run((uint32_t)GPTLIVE_LOWRATE_KEEP_MS + 1000);
+    linkWake();
+    CHECK(runUntil(LINK_LISTEN, 4000), "baglanmadi");
+    CHECK(srv.lastRate == (int)GPTLIVE_AUDIO_RATE && logHas("kötü ağ kipi bitti"), "sure dolunca 24 kHz'e donmedi (%d)", srv.lastRate);
+    linkSleep();
+    CHECK(runUntil(LINK_IDLE, 3000), "uyumadi");
+  }
+  printf("== 26b) ağ tıkalıyken kullanıcı konuşuyorsa yenilenmez\n");
+  {
+    run(WAKE_HOLDOFF_MS + 300);
+    linkWake();
+    CHECK(runUntil(LINK_LISTEN, 4000), "baglanmadi");
+    run(6000);
+    int s0 = srv.setups;
+    srv.noPong = true;
+    for (int i = 0; i < 16; i++) {               // 8 sn boyunca yarım saniyede bir kullanıcı yazısı geliyor
+      srv.push(std::string("{\"type\":\"session.input_transcript.delta\",\"delta\":\" kelime\"}"));
+      run(500);
+    }
+    CHECK(srv.setups == s0, "kullanici konusurken baglanti yenilendi");
+    srv.noPong = false;
+    linkSleep();
+    CHECK(runUntil(LINK_IDLE, 3000), "uyumadi");
+  }
+
+  printf("== 27) \"bekle\" denince kısa kapanış ve uyku sayacı işlemez; sessizlik LINK_HOLD_MS'i bulunca kapanır (2.9.4)\n");
+  {
+    run(WAKE_HOLDOFF_MS + 300);
+    linkWake();
+    CHECK(runUntil(LINK_LISTEN, 4000), "baglanmadi");
+    run(1500);
+    size_t k0 = logCount("cevap soruyla bitmedi");
+    liveTurn("Bekle, seninle konuşulana kadar konuşmak yok", "Tamam, sessizdeyim.");
+    CHECK(logHas("bekleme istendi"), "bekleme satiri yok");
+    CHECK(runUntil(LINK_LISTEN, 4000), "cevap bitmedi");
+    uint32_t t0 = fakeNow;
+    run(LINK_SHORT_CLOSE_MS + LINK_IDLE_SLEEP_MS + 5000);         // eski kurala göre çoktan kapanmıştı
+    CHECK(linkState() != LINK_IDLE, "beklerken kapandi (%s)", linkStateName());
+    CHECK(logCount("cevap soruyla bitmedi") == k0, "beklerken kisa kapanis satiri");
+    CHECK(runUntil(LINK_IDLE, LINK_HOLD_MS + 3000), "bekleme bitince kapanmadi (%s)", linkStateName());
+    uint32_t sure = fakeNow - t0;
+    CHECK(sure >= LINK_HOLD_MS - 4000 && sure < LINK_HOLD_MS + 3000, "bekleme suresi %u ms", (unsigned)sure);
+  }
+
+  printf("== 27b) beklerken konuşma sürdükçe oturum açık kalır; \"beklemek\" gibi kelimeler bekleme sayılmaz\n");
+  {
+    run(WAKE_HOLDOFF_MS + 300);
+    linkWake();
+    CHECK(runUntil(LINK_LISTEN, 4000), "baglanmadi");
+    run(1500);
+    size_t b0 = logCount("bekleme istendi");
+    liveTurn("Beklemek istemiyorum, saat kaç", "Üçü çeyrek geçiyor.");
+    CHECK(logCount("bekleme istendi") == b0, "beklemek bekleme sayildi");
+    CHECK(runUntil(LINK_IDLE, LINK_SHORT_CLOSE_MS + 2000), "bekleme yokken kisa kapanis olmadi (%s)", linkStateName());
+    run(WAKE_HOLDOFF_MS + 300);
+    linkWake();
+    CHECK(runUntil(LINK_LISTEN, 4000), "baglanmadi");
+    run(1500);
+    liveTurn("Sus biraz", "Peki.");
+    CHECK(runUntil(LINK_LISTEN, 4000), "cevap bitmedi");
+    for (int i = 0; i < 4; i++) {                 // 4 x 90 sn: arada başka biri konuşuyor (yazı geliyor)
+      run(90000);
+      CHECK(linkState() != LINK_IDLE, "konusma surerken kapandi (%d)", i);
+      srv.push("{\"type\":\"session.input_transcript.delta\",\"delta\":\"Cemil bak bu Nova\"}");
+    }
+    CHECK(runUntil(LINK_IDLE, LINK_HOLD_MS + 5000), "sessizlikte kapanmadi (%s)", linkStateName());
+  }
+
+  printf("== 28) bağlanırken gelen ikinci bildirim öncekinin üstüne yazılmaz, ikisi de modele gider (2.9.9, inceleme B2)\n");
+  {
+    run(WAKE_HOLDOFF_MS + 300);
+    linkWake();
+    CHECK(runUntil(LINK_LISTEN, 4000), "baglanmadi");
+    run(1500);
+    size_t tx0 = srv.texts.size();
+    // Nova konuşurken bildirim bekletilir; o sırada ikincisi gelir
+    for (int t = 0; t < 1200; t += 100) {
+      srv.push("{\"type\":\"session.output_audio.delta\",\"delta\":\"" + loudAudio(100) + "\"}");
+      if (t == 300) linkNotify("Cihazdan bildirim: zamanlayıcı doldu (etiket: çay).");
+      if (t == 700) {
+        CHECK(linkState() == LINK_SPEAK, "Nova konusmuyor (%s)", linkStateName());
+        linkNotify("Cihazdan bildirim: alarm çaldı (etiket: ilaç).");
+      }
+      run(100);
+    }
+    CHECK(runUntil(LINK_LISTEN, 4000), "cevap bitmedi (%s)", linkStateName());
+    run(800);
+    CHECK(textsWith("etiket: çay", tx0) == 1 && textsWith("etiket: ilaç", tx0) == 1, "iki bildirimden biri kayboldu (cay %zu, ilac %zu)",
+          textsWith("etiket: çay", tx0), textsWith("etiket: ilaç", tx0));
+    CHECK(logHas("ikisi birlikte gidecek"), "birlestirme kayitta yok");
+    linkSleep();
+    CHECK(runUntil(LINK_IDLE, 3000), "uyumadi");
+  }
+
+  printf("== 29) 200 bayttan uzun Türkçe yazılı soru harf sınırında kesilir, giden mesaj geçerli UTF-8 (2.9.9, inceleme C1)\n");
+  {
+    run(WAKE_HOLDOFF_MS + 300);
+    for (int kay = 0; kay < 2; kay++) {          // 199. bayt bir harfin ortasına denk gelsin (kay=0) ve gelmesin (kay=1)
+      std::string q(kay ? "a" : "");
+      while (q.size() < 300) q += "ş";
+      size_t tx0 = srv.texts.size();
+      linkSay(q.c_str());
+      CHECK(runUntil(LINK_LISTEN, 4000) || linkState() == LINK_THINK, "soruda baglanmadi");
+      run(500);
+      bool bulundu = false;
+      for (size_t i = tx0; i < srv.texts.size(); i++)
+        if (srv.texts[i].find("şşşş") != std::string::npos) {
+          bulundu = true;
+          CHECK(utf8Gecerli(srv.texts[i]), "giden soru gecersiz UTF-8 (kay %d)", kay);
+        }
+      CHECK(bulundu, "soru gitmedi (kay %d)", kay);
+      linkSleep();
+      CHECK(runUntil(LINK_IDLE, 3000), "uyumadi");
+      run(WAKE_HOLDOFF_MS + 300);
+    }
+  }
+
+  printf("== 30) yazısız kısık ses sessizlik eşiğini yükseltir; üst sınır var, yeni oturumda sıfırlanır (2.9.9, inceleme D5)\n");
+  {
+    run(WAKE_HOLDOFF_MS + 300);
+    linkWake();
+    CHECK(runUntil(LINK_LISTEN, 4000), "baglanmadi");
+    run(1500);
+    size_t n0 = logCount("sessizlik eşiği");
+    for (int t = 0; t < 4500 && logCount("sessizlik eşiği") == n0; t += 100) {   // yazısı olmayan ±300'lük uğultu
+      srv.push("{\"type\":\"session.output_audio.delta\",\"delta\":\"" + levelAudio(100, 300) + "\"}");
+      run(100);
+    }
+    CHECK(logHas("sessizlik eşiği 600 yapıldı"), "esik 600'e cikmadi");
+    run(1000);
+    n0 = logCount("sessizlik eşiği");
+    for (int t = 0; t < 4500 && logCount("sessizlik eşiği") == n0; t += 100) {   // daha yüksek uğultu: eşik üst sınırda durur
+      srv.push("{\"type\":\"session.output_audio.delta\",\"delta\":\"" + levelAudio(100, 700) + "\"}");
+      run(100);
+    }
+    char beklenen[64];
+    snprintf(beklenen, sizeof(beklenen), "sessizlik eşiği %d yapıldı", (int)GPTLIVE_SILENCE_RMS_MAX);
+    CHECK(logHas(beklenen), "esik ust sinirda durmadi");
+    linkPrintStats();
+    char es[48];
+    snprintf(es, sizeof(es), "eşik %d)", (int)GPTLIVE_SILENCE_RMS_MAX);
+    CHECK(logHas(es), "durum satirinda esik %d yok", (int)GPTLIVE_SILENCE_RMS_MAX);
+    linkSleep();
+    CHECK(runUntil(LINK_IDLE, 3000), "uyumadi");
+    run(WAKE_HOLDOFF_MS + 300);
+    linkWake();
+    CHECK(runUntil(LINK_LISTEN, 4000), "baglanmadi");
+    size_t k0 = logCount("eşik 100)");
+    linkPrintStats();
+    CHECK(logCount("eşik 100)") == k0 + 1, "yeni oturumda esik sifirlanmadi");
+    linkSleep();
+    CHECK(runUntil(LINK_IDLE, 3000), "uyumadi");
+  }
+
+  printf("== 31) Nova'nın kendi sözünün yankısı kesmez; gerçek söz yine keser; olay sayacı artar (2.9.11)\n");
+  {
+    linkSetBargeIn(true);
+    run(WAKE_HOLDOFF_MS + 300);
+    linkWake();
+    CHECK(runUntil(LINK_LISTEN, 4000), "baglanmadi");
+    run(1000);
+    uint32_t ol0 = linkOlaySayaci();
+    srv.push("{\"type\":\"session.output_transcript.delta\",\"delta\":\"Benim nöronlarımın nasıl ateşlendiğini dünyada az kişi anlar.\"}");
+    novaSpeaks(2000);
+    CHECK(linkState() == LINK_SPEAK, "Nova konusmuyor (%s)", linkStateName());
+    int fl0 = spkFlushes;
+    size_t k0 = logCount("söz kesildi (araya girdin");
+    novaSpeaks(1200, " Nöron", 300);                    // 23 Kasım 18:59: kendi sesi
+    CHECK(spkFlushes == fl0 && logCount("söz kesildi (araya girdin") == k0 && linkState() == LINK_SPEAK,
+          "yanki Nova'yi kesti (%s)", linkStateName());
+    CHECK(logHas("kendi sesi yazıya döküldü (yankı): \" Nöron\""), "yanki kayda yazilmadi");
+    CHECK(linkOlaySayaci() == ol0 + 1, "yanki olay sayacini artirmadi");
+    novaSpeaks(800, "larının nasıl ateşlendiğini", 100);   // yankının devamı (kelimenin devamı, boşluksuz) da kesmez
+    CHECK(spkFlushes == fl0, "yankinin devami kesti");
+    novaSpeaks(800, " ama dur bir dakika", 100);         // aynı üst üste sözde gerçek söz: keser
+    CHECK(spkFlushes > fl0 && logHas("söz kesildi (araya girdin:"), "yankidan sonra gelen gercek soz kesmedi");
+    CHECK(linkOlaySayaci() >= ol0 + 2, "kesme olay sayacini artirmadi");
+    run(1500);
+    linkPrintStats();
+    CHECK(logHas(", yankı 1) |") || logHas(", yankı 2) |"), "durum satirinda yanki sayaci yok");
+    linkSleep();
+    CHECK(runUntil(LINK_IDLE, 3000), "uyumadi");
+  }
+
+  printf("== 32) taşıma katmanı (Aşama 3): olaylar ve ses ayrı yoldan; gelen ses izden (SES) doğrudan çalınır\n");
+  {
+    // WebRTC'nin yerine geçen sahte taşıma: olaylar JSON, mikrofon sesi ham PCM, gelen ses 24 kHz PCM
+    struct SahteTasima : Tasima {
+      bool ac = false;
+      int baglanti = 0, sesCerceve = 0, sesliCerceve = 0;
+      std::vector<std::pair<int, std::string>> kuyruk;
+      std::vector<std::string> giden;
+      std::string cur;
+      char tx[64 * 1024];
+      const char *ad() const override { return "sahte"; }
+      bool baglan(const char *, uint16_t, const char *, const char *, uint32_t) override { baglanti++; ac = true; kuyruk.clear(); return true; }
+      bool acik() const override { return ac; }
+      void kapat() override { ac = false; }
+      char *txTampon() override { return tx; }
+      size_t txKap() const override { return sizeof(tx); }
+      bool olayGonder(size_t n) override {
+        if (!ac) return false;
+        std::string m(tx, n);
+        giden.push_back(m);
+        if (m.find("\"session.start\"") != std::string::npos)
+          kuyruk.push_back({OLAY, "{\"type\":\"session.started\",\"session\":{\"id\":\"r1\"}}"});
+        if (m.find("\"type\":\"session.close\"") != std::string::npos)
+          kuyruk.push_back({OLAY, "{\"type\":\"session.closed\",\"reason\":\"close_requested\",\"usage\":{\"seconds\":3}}"});
+        return true;
+      }
+      bool sesGonder(const int16_t *p, size_t n) override {
+        if (!ac) return false;
+        CHECK(n == MIC_FRAME_SAMPLES, "ses cercevesi %zu ornek", n);
+        sesCerceve++;
+        for (size_t i = 0; i < n; i++) if (p[i]) { sesliCerceve++; break; }
+        return true;
+      }
+      int al() override {
+        if (!ac) return KAPANDI;
+        if (kuyruk.empty()) return YOK;
+        cur = kuyruk.front().second;
+        return kuyruk.front().first;
+      }
+      const uint8_t *gelen() override { return (const uint8_t *)cur.data(); }
+      size_t gelenUzunluk() const override { return cur.size(); }
+      bool gelenKesildi() const override { return false; }
+      size_t gelenKap() const override { return 0; }
+      void birak() override { if (!kuyruk.empty()) kuyruk.erase(kuyruk.begin()); }
+      bool yokla() override { return false; }
+      uint32_t yoklamaYasi() const override { return 0; }
+      TasimaSayac sayac() const override { return TasimaSayac(); }
+      void rttSifirla() override {}
+      void rttEnCokSifirla() override {}
+      uint16_t kapanisKodu() const override { return 1000; }
+      const char *kapanisSebebi() const override { return ""; }
+      const char *hata() const override { return ""; }
+      int httpDurum() const override { return 0; }
+      const char *httpGovde() const override { return ""; }
+      void sesYolla(int ms) {                       // modelin sesi: yüksek seviyeli 24 kHz PCM, 20 ms'lik paketler
+        for (int t = 0; t < ms; t += 20) {
+          std::string pcm;
+          for (int i = 0; i < 24 * 20; i++) { int16_t v = (i / 10) & 1 ? 4000 : -4000; pcm += (char)(v & 255); pcm += (char)((v >> 8) & 255); }
+          kuyruk.push_back({SES, pcm});
+        }
+      }
+    };
+    static SahteTasima st;
+    linkSetBargeIn(false);
+    run(WAKE_HOLDOFF_MS + 300);
+    int ws0 = srv.opens, kur0 = srv.setups;
+    Tasima *eski = linkTasimaKullan(&st);
+    CHECK(eski != nullptr, "uykudayken tasima degismedi");
+    linkWake();
+    CHECK(runUntil(LINK_LISTEN, 4000), "sahte tasimayla baglanmadi (%s)", linkStateName());
+    CHECK(st.baglanti == 1 && srv.opens == ws0 && srv.setups == kur0, "WebSocket'e gidildi (sahte %d, ws %d)", st.baglanti, srv.opens - ws0);
+    CHECK(!st.giden.empty() && st.giden[0].find("\"session.start\"") != std::string::npos, "kurulum olayi sahte tasimaya gitmedi");
+    CHECK(linkTasimaKullan(nullptr) == nullptr, "oturum surerken tasima degisti");
+    run(1000);
+    CHECK(st.sesCerceve > 0, "mikrofon sesi sesGonder'den gitmedi");
+    bool jsonSes = false;
+    for (auto &m : st.giden) if (m.find("session.input_audio.append") != std::string::npos) jsonSes = true;
+    CHECK(!jsonSes, "ses olay olarak (JSON) gitti");
+    // modelin cevabı: yazısı olay, sesi izden
+    size_t b0 = spkBytes;
+    st.kuyruk.push_back({Tasima::OLAY, "{\"type\":\"session.output_transcript.delta\",\"delta\":\"Merhaba, buradayım.\"}"});
+    st.sesYolla(600);
+    run(300);
+    CHECK(linkState() == LINK_SPEAK, "izden gelen sesle konusmaya gecmedi (%s)", linkStateName());
+    run(700);
+    CHECK(spkBytes - b0 == (size_t)600 * 48, "izden gelen ses calinmadi: %zu bayt (beklenen %d)", spkBytes - b0, 600 * 48);
+    linkSleep();
+    CHECK(runUntil(LINK_IDLE, 3000), "uyumadi");
+    CHECK(logHas("[nova] Merhaba, buradayım."), "olayla gelen yazi kayda gecmedi");
+    bool kapanis = false;
+    for (auto &m : st.giden) if (m.find("\"type\":\"session.close\"") != std::string::npos) kapanis = true;
+    CHECK(kapanis && !st.ac, "kapanis olayi gitmedi ya da baglanti kapanmadi");
+    CHECK(linkTasimaKullan(eski) == &st, "eski tasimaya donulmedi");
+    // WebSocket'e dönünce eski yol çalışır
+    run(WAKE_HOLDOFF_MS + 300);
+    linkWake();
+    CHECK(runUntil(LINK_LISTEN, 4000) && srv.opens == ws0 + 1, "WebSocket'e donulmedi");
+    linkSleep();
+    CHECK(runUntil(LINK_IDLE, 3000), "uyumadi");
+  }
+
+  printf("== 33) söz kesilince çalınmamış yazı Nova'nın satırından ayrılır, kayda ayrı yazılır; kararlar yazılır (2.9.15)\n");
+  {
+    run(WAKE_HOLDOFF_MS + 300);
+    linkSetBargeIn(true);
+    linkWake();
+    CHECK(runUntil(LINK_LISTEN, 4000), "baglanmadi");
+    run(1000);
+    fakeBufferedMs = 1500;           // hoparlörde 1,5 sn çalınmamış ses: o kadarın yazısı henüz duyulmadı
+    size_t k0 = logCount("çalınmadan atıldı");
+    for (int t = 0; t < 2600; t += 100) {
+      srv.push("{\"type\":\"session.output_audio.delta\",\"delta\":\"" + loudAudio(100) + "\"}");
+      if (t == 100) srv.push("{\"type\":\"session.output_transcript.delta\",\"delta\":\"Birinci cümle.\"}");
+      if (t == 2000) srv.push("{\"type\":\"session.output_transcript.delta\",\"delta\":\" İkinci cümle hiç duyulmadı.\"}");
+      if (t == 2300) srv.push("{\"type\":\"session.input_transcript.delta\",\"delta\":\"dur bir saniye\"}");
+      run(100);
+    }
+    fakeBufferedMs = 0;
+    CHECK(logHas("söz kesildi (araya girdin: \"dur bir saniye\""), "gercek soz kesmedi");
+    CHECK(logCount("çalınmadan atıldı") == k0 + 1 && logHas("çalınmadan atıldı (duyulmadı): \"İkinci cümle hiç duyulmadı.\""),
+          "atilan yazi kayda yazilmadi");
+    CHECK(logHas("[nova] Birinci cümle.\n") && !logHas("[nova] Birinci cümle. İkinci"), "Nova'nin satiri duyulmayani da tasiyor");
+    run(1500);
+    linkSleep();
+    CHECK(runUntil(LINK_IDLE, 3000), "uyumadi");
+  }
+
+  printf("== 34) ölçüm: kesmenin zaman çizgisi, döküm gecikmesi, ses etiketi (2.9.19)\n");
+  {
+    extern int16_t fakeMicAmp;
+    run(WAKE_HOLDOFF_MS + 300);
+    linkSetBargeIn(true);
+    linkWake();
+    CHECK(runUntil(LINK_LISTEN, 4000), "baglanmadi");
+    run(1000);
+    fakeBufferedMs = 800;
+    for (int t = 0; t < 3000; t += 100) {
+      srv.push("{\"type\":\"session.output_audio.delta\",\"delta\":\"" + loudAudio(100) + "\"}");
+      if (t == 100) srv.push("{\"type\":\"session.output_transcript.delta\",\"delta\":\"Uzun bir cevap veriyorum.\"}");
+      if (t == 1000) fakeMicAmp = 3000;                // kullanıcı konuşmaya başladı
+      if (t == 1500) srv.push("{\"type\":\"session.input_transcript.delta\",\"delta\":\"[laugh]\"}");
+      if (t == 2200) srv.push("{\"type\":\"session.input_transcript.delta\",\"delta\":\"dur bir dakika\"}");   // ilk kelime ~1200 ms sonra
+      run(100);
+    }
+    fakeMicAmp = 300;
+    fakeBufferedMs = 0;
+    CHECK(logHas("[döküm] ses etiketi: [laugh] (Nova konuşurken)"), "ses etiketi yazilmadi");
+    CHECK(logHas("söz kesildi (araya girdin: \"dur bir dakika\""), "gercek soz kesmedi");
+    size_t p = Serial.all.rfind("[kesme] kesme anına göre: modele ses gitmeye başladı -");
+    CHECK(p != std::string::npos, "kesme zaman cizgisi yok");
+    unsigned d = 0;
+    if (p != std::string::npos) {
+      size_t q = Serial.all.find("bu sözün dökümü ", p);
+      if (q != std::string::npos) sscanf(Serial.all.c_str() + q + strlen("bu sözün dökümü "), "%u", &d);
+    }
+    CHECK(d >= 1000 && d <= 1500, "dokum gecikmesi yanlis: %u ms (beklenen ~1200)", d);
+    run(1500);
+    linkSleep();
+    CHECK(runUntil(LINK_IDLE, 3000), "uyumadi");
+    CHECK(logHas("[ölçüm] döküm gecikmesi (sesin başlamasından ilk yazıya, "), "oturum sonunda dokum ozeti yok");
+    CHECK(logHas("[ölçüm] döküm değerleri (ms): 1"), "dokum degerleri satiri yok");
+  }
+
+  printf("== 35) WebRTC (Aşama 4): POST gövdesi, hata olayı, kurulamayan bağlantı merdiveni indirmez, sessizlik seyreltilmez (2.9.20)\n");
+  {
+    // a) session.start -> POST gövdesi: audio.format çıkar, ses/kişilik/geçmiş kalır, transport eklenir
+    static char kur[48 * 1024], gov[64 * 1024];
+    ChatLine gecmis[2] = {{true, "selam"}, {false, "merhaba"}};
+    ModelConfig mc;
+    mc.model = "gpt-live-1.1";
+    mc.voice = "marin";
+    mc.systemText = "Sen Nova'sın.";
+    mc.history = gecmis;
+    mc.historyCount = 2;
+    mc.backendModel = "gpt-5";
+    size_t kl = gptlive::buildSetup(kur, sizeof(kur), mc);
+    CHECK(kl > 0 && strstr(kur, "\"format\""), "kurulum metni beklenen bicimde degil");
+    const char *sdp = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\na=setup:actpass\r\na=candidate:1 1 UDP 1 10.0.0.2 5000 typ host\r\n";
+    size_t gl = rtcgovde::govdeYaz(kur, kl, sdp, gov, sizeof(gov));
+    CHECK(gl > 0, "POST govdesi yazilmadi");
+    std::string g(gov, gl);
+    CHECK(g.find("\"format\"") == std::string::npos, "audio.format POST govdesinde kaldi");
+    CHECK(g.find("\"voice\":\"marin\"") != std::string::npos, "ses ayari gitti");
+    CHECK(g.find("\"instructions\":\"Sen Nova'sın.\"") != std::string::npos, "kisilik gitti");
+    CHECK(g.find("\"input\"") != std::string::npos && g.find("merhaba") != std::string::npos, "gecmis gitti");
+    CHECK(g.find("\"session.start\"") == std::string::npos && g.find("event_id") == std::string::npos, "olay alanlari kaldi");
+    CHECK(g.rfind("\"transport\":{\"type\":\"webrtc\",\"sdp\":\"v=0\\r\\nm=audio", 0) == std::string::npos &&
+          g.find("\"transport\":{\"type\":\"webrtc\",\"sdp\":\"v=0\\r\\nm=audio") != std::string::npos, "transport yanlis: %.200s", gov);
+    CHECK(g.rfind("{\"session\":{", 0) == 0, "govde session ile baslamiyor: %.60s", gov);
+    // sesi varsayılan (audio yalnızca format) -> audio tamamen çıkar
+    mc.voice = "";
+    kl = gptlive::buildSetup(kur, sizeof(kur), mc);
+    gl = rtcgovde::govdeYaz(kur, kl, sdp, gov, sizeof(gov));
+    CHECK(gl > 0 && !strstr(gov, "\"audio\""), "bos audio nesnesi kaldi");
+    CHECK(rtcgovde::govdeYaz("{\"type\":\"session.close\"}", 24, sdp, gov, sizeof(gov)) == 0, "session.start olmayan olay govdeye cevrildi");
+    CHECK(rtcgovde::govdeYaz(kur, kl, sdp, gov, 100) == 0, "kucuk tampona tasti");
+
+    // b) POST reddi -> link'in "error" olayı: 400 merdivene, 401 ölümcül sözcükle
+    static char h[1024];
+    struct HataAl : ModelSink {
+      std::string m;
+      void onSetupComplete() override {}
+      void onAudio(const uint8_t *, size_t) override {}
+      void onText(bool, const char *) override {}
+      void onGenerationComplete() override {}
+      void onTurnComplete() override {}
+      void onInterrupted() override {}
+      void onVoiceActivity(bool, int32_t) override {}
+      void onGoAway(int) override {}
+      void onResume(const char *, bool) override {}
+      void onUsage(long) override {}
+      void onError(const char *x) override { m = x; }
+      void onOther(const char *, const char *, size_t) override {}
+    } ha;
+    size_t hl = rtcgovde::hataOlayi(400, "{\"error\":{\"message\":\"Unknown parameter: session.input\",\"type\":\"invalid_request_error\",\"param\":\"session.input\",\"code\":\"unknown_parameter\"}}", h, sizeof(h));
+    CHECK(hl > 0 && gptlive::handle(h, hl, ha), "400 olayi islenmedi");
+    CHECK(ha.m.find("unknown_parameter: HTTP 400: Unknown parameter: session.input") == 0, "400 mesaji: %s", ha.m.c_str());
+    hl = rtcgovde::hataOlayi(401, "{\"error\":{\"message\":\"Incorrect key\",\"code\":null}}", h, sizeof(h));
+    ha.m.clear();
+    gptlive::handle(h, hl, ha);
+    CHECK(ha.m.find("http_401") == 0 && ha.m.find("api key") != std::string::npos, "401 olumcul sayilmaz: %s", ha.m.c_str());
+    hl = rtcgovde::hataOlayi(429, "rate limited", h, sizeof(h));
+    ha.m.clear();
+    gptlive::handle(h, hl, ha);
+    CHECK(ha.m.find("quota") != std::string::npos && ha.m.find("rate limited") != std::string::npos, "429 (JSON degil): %s", ha.m.c_str());
+
+    // c) anahtar başlığı, olay türü (alan sırası farklı), SDP özeti
+    char y[200];
+    CHECK(rtcgovde::yetkiAl("Authorization: Bearer sk-abc\r\nX: y\r\n", y, sizeof(y)) && !strcmp(y, "Bearer sk-abc"), "yetki: %s", y);
+    CHECK(!rtcgovde::yetkiAl("X: y\r\n", y, sizeof(y)), "yetkisiz baslik kabul edildi");
+    std::string uzun = "{\"session\":{\"instructions\":\"" + std::string(3000, 'a') + "\"},\"type\":\"session.started\"}";
+    CHECK(rtcgovde::turMu(uzun.c_str(), uzun.size(), "session.started"), "sonda yazan tur bulunmadi");
+    CHECK(!rtcgovde::turMu("{\"type\":\"session.closed\"}", 25, "session.started"), "yanlis tur");
+    char oz[200];
+    int aday = rtcgovde::sdpOzet(sdp, oz, sizeof(oz));
+    CHECK(aday == 1 && !strcmp(oz, "m=audio 9 UDP/TLS/RTP/SAVPF 111 | a=rtpmap:111 opus/48000/2 | a=setup:actpass"), "sdp ozeti: %d %s", aday, oz);
+
+    // c2) teklife Opus tercihleri (2.9.21): fmtp yoksa rtpmap'in altına, varsa eksik anahtarlar sona
+    {
+      static char d[2048];
+      const char *t1 = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\na=setup:actpass\r\n";
+      size_t dl = rtcgovde::teklifDuzelt(t1, d, sizeof(d));
+      CHECK(dl == strlen(d) && !strcmp(d, "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\n"
+                                       "a=fmtp:111 stereo=0;sprop-stereo=0;maxplaybackrate=24000;sprop-maxcapturerate=16000\r\n"
+                                       "a=setup:actpass\r\n"), "fmtp eklenmedi: %s", d);
+      const char *t2 = "v=0\r\na=rtpmap:96 opus/48000/2\r\na=fmtp:96 minptime=10;useinbandfec=1;stereo=1\r\na=x\r\n";
+      dl = rtcgovde::teklifDuzelt(t2, d, sizeof(d));
+      CHECK(dl && !strcmp(d, "v=0\r\na=rtpmap:96 opus/48000/2\r\na=fmtp:96 minptime=10;useinbandfec=1;stereo=1;sprop-stereo=0;"
+                              "maxplaybackrate=24000;sprop-maxcapturerate=16000\r\na=x\r\n"), "fmtp tamamlanmadi: %s", d);
+      CHECK(rtcgovde::teklifDuzelt("v=0\r\na=rtpmap:0 PCMU/8000\r\n", d, sizeof(d)) == 0, "opus yokken degismemeli");
+      CHECK(rtcgovde::teklifDuzelt(t1, d, 40) == 0, "kucuk tampona tasti");
+      char oz2[300];
+      rtcgovde::sdpOzet(t2, oz2, sizeof(oz2));
+      CHECK(strstr(oz2, "a=fmtp:96 minptime=10") != nullptr, "ozet fmtp'yi gostermiyor: %s", oz2);
+    }
+
+    // d) link: kurulum sırasında bağlantı hatası (WebRTC'de ICE/DTLS) yeniden dener, ayar merdiveni inmez;
+    //    Nova konuşurken mikrofon kapalıysa sessizlik her çerçevede gider (WebRTC seyreltmez)
+    struct SahteRtc : Tasima {
+      bool ac = false, bagHata = false;
+      int baglanti = 0, kurulum = 0, kurulumHata = 1, konusurkenCerceve = 0;
+      std::vector<std::pair<int, std::string>> kuyruk;
+      std::string cur;
+      char tx[64 * 1024];
+      const char *ad() const override { return "sahte-rtc"; }
+      bool baglan(const char *, uint16_t, const char *, const char *, uint32_t) override { baglanti++; ac = true; bagHata = false; kuyruk.clear(); return true; }
+      bool acik() const override { return ac; }
+      void kapat() override { ac = false; }
+      char *txTampon() override { return tx; }
+      size_t txKap() const override { return sizeof(tx); }
+      bool olayGonder(size_t n) override {
+        if (!ac) return false;
+        std::string m(tx, n);
+        if (m.find("\"session.start\"") != std::string::npos) {
+          if (kurulum++ < kurulumHata) kuyruk.push_back({KAPANDI, ""});   // ICE kurulamadı
+          else kuyruk.push_back({OLAY, "{\"type\":\"session.started\",\"session\":{\"id\":\"r2\"}}"});
+        }
+        if (m.find("\"type\":\"session.close\"") != std::string::npos)
+          kuyruk.push_back({OLAY, "{\"type\":\"session.closed\",\"reason\":\"close_requested\",\"usage\":{\"seconds\":3}}"});
+        return true;
+      }
+      bool sesGonder(const int16_t *, size_t) override {
+        if (linkState() == LINK_SPEAK) konusurkenCerceve++;
+        return ac;
+      }
+      int al() override {
+        if (!ac) return KAPANDI;
+        if (kuyruk.empty()) return YOK;
+        if (kuyruk.front().first == KAPANDI) { kuyruk.erase(kuyruk.begin()); bagHata = true; return KAPANDI; }
+        cur = kuyruk.front().second;
+        return kuyruk.front().first;
+      }
+      const uint8_t *gelen() override { return (const uint8_t *)cur.data(); }
+      size_t gelenUzunluk() const override { return cur.size(); }
+      bool gelenKesildi() const override { return false; }
+      size_t gelenKap() const override { return 0; }
+      void birak() override { if (!kuyruk.empty()) kuyruk.erase(kuyruk.begin()); }
+      bool yokla() override { return false; }
+      uint32_t yoklamaYasi() const override { return 0; }
+      TasimaSayac sayac() const override { return TasimaSayac(); }
+      void rttSifirla() override {}
+      void rttEnCokSifirla() override {}
+      uint16_t kapanisKodu() const override { return 0; }
+      const char *kapanisSebebi() const override { return bagHata ? "webrtc: ICE/DTLS kurulamadı" : ""; }
+      const char *hata() const override { return "webrtc: ICE/DTLS kurulamadı (BAĞLANAMADI)"; }
+      int httpDurum() const override { return 0; }
+      const char *httpGovde() const override { return ""; }
+      bool baglantiHatasi() const override { return bagHata; }
+      bool sessizlikSeyrelt() const override { return false; }
+    };
+    static SahteRtc sr;
+    linkSetBargeIn(false);
+    run(WAKE_HOLDOFF_MS + 300);
+    Serial.all.clear();
+    Tasima *eski = linkTasimaKullan(&sr);
+    linkWake();
+    CHECK(runUntil(LINK_LISTEN, 6000), "kurulamayan baglantidan sonra baglanmadi (%s)", linkStateName());
+    CHECK(sr.baglanti == 2 && sr.kurulum == 2, "yeniden denenmedi: baglanti %d, kurulum %d", sr.baglanti, sr.kurulum);
+    CHECK(logHas("bağlantı kurulamadı: webrtc: ICE/DTLS kurulamadı (BAĞLANAMADI)"), "baglanti hatasi yazilmadi");
+    CHECK(!logHas("kurulum reddedildi") && !logHas("daha sade ayarla") && !logHas("konuşma geçmişi bırakıldı"),
+          "baglanti hatasi ayar reddi sayildi");
+    // Nova konuşuyor (1,6 sn), mikrofon kapalı: sessizlik çerçevelerinin hepsi gider (80 ms'de bir ~20)
+    for (int t = 0; t < 1600; t += 20) {
+      std::string pcm;
+      for (int i = 0; i < 24 * 20; i++) { int16_t v = (i / 10) & 1 ? 4000 : -4000; pcm += (char)(v & 255); pcm += (char)((v >> 8) & 255); }
+      sr.kuyruk.push_back({Tasima::SES, pcm});
+    }
+    run(1700);
+    CHECK(sr.konusurkenCerceve >= 15, "Nova konusurken sessizlik seyreltildi: %d cerceve", sr.konusurkenCerceve);
+    linkSleep();
+    CHECK(runUntil(LINK_IDLE, 3000), "uyumadi");
+    CHECK(linkTasimaKullan(eski) == &sr, "eski tasimaya donulmedi");
+  }
+
+  printf("== 36) WebRTC Aşama 6 özellik eşitliği ve [akış] / mik taşma telemetrisi (2.9.23)\n");
+  {
+    struct SahteRtcTam : Tasima {
+      bool ac = false, bagHata = false, red400Once = true, olumcul401 = false;
+      int baglanti = 0, toolSonuc = 0, continueN = 0, closeN = 0;
+      std::string sonPostGovde, sonSoru, sonNot;
+      std::vector<std::pair<int, std::string>> kuyruk;
+      std::string cur;
+      char tx[64 * 1024];
+      const char *ad() const override { return "sahte-rtc-tam"; }
+      bool baglan(const char *, uint16_t, const char *, const char *, uint32_t) override {
+        baglanti++; ac = true; bagHata = false; kuyruk.clear(); return true;
+      }
+      bool acik() const override { return ac; }
+      void kapat() override { ac = false; }
+      char *txTampon() override { return tx; }
+      size_t txKap() const override { return sizeof(tx); }
+      bool olayGonder(size_t n) override {
+        if (!ac) return false;
+        std::string m(tx, n);
+        if (m.find("\"session.start\"") != std::string::npos) {
+          static char gov[64 * 1024], errEv[1024];
+          size_t gl = rtcgovde::govdeYaz(tx, n, "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\n", gov, sizeof(gov));
+          if (gl) sonPostGovde.assign(gov, gl);
+          if (olumcul401) {
+            size_t el = rtcgovde::hataOlayi(401, "{\"error\":{\"message\":\"Bad key\",\"code\":null}}", errEv, sizeof(errEv));
+            kuyruk.push_back({OLAY, std::string(errEv, el)});
+          } else if (red400Once) {
+            red400Once = false;
+            size_t el = rtcgovde::hataOlayi(400, "{\"error\":{\"message\":\"Unsupported delegation effort\",\"code\":\"invalid_param\"}}", errEv, sizeof(errEv));
+            kuyruk.push_back({OLAY, std::string(errEv, el)});
+          } else {
+            kuyruk.push_back({OLAY, "{\"type\":\"session.started\",\"session\":{\"id\":\"r6\"}}"});
+          }
+        } else if (m.find("\"soru\"") != std::string::npos) {
+          sonSoru = m;
+        } else if (m.find("\"not_") != std::string::npos) {
+          sonNot = m;
+        } else if (m.find("\"function_call_output\"") != std::string::npos) {
+          toolSonuc++;
+        } else if (m.find("\"response.create\"") != std::string::npos) {
+          continueN++;
+        } else if (m.find("\"type\":\"session.close\"") != std::string::npos) {
+          closeN++;
+          kuyruk.push_back({OLAY, "{\"type\":\"session.closed\",\"reason\":\"close_requested\",\"usage\":{\"seconds\":5}}"});
+        }
+        return true;
+      }
+      bool sesGonder(const int16_t *, size_t) override { return ac; }
+      int al() override {
+        if (!ac) return KAPANDI;
+        if (kuyruk.empty()) return YOK;
+        cur = kuyruk.front().second;
+        return kuyruk.front().first;
+      }
+      const uint8_t *gelen() override { return (const uint8_t *)cur.data(); }
+      size_t gelenUzunluk() const override { return cur.size(); }
+      bool gelenKesildi() const override { return false; }
+      size_t gelenKap() const override { return 0; }
+      void birak() override { if (!kuyruk.empty()) kuyruk.erase(kuyruk.begin()); }
+      bool yokla() override { return false; }
+      uint32_t yoklamaYasi() const override { return 0; }
+      TasimaSayac sayac() const override { return TasimaSayac(); }
+      void rttSifirla() override {}
+      void rttEnCokSifirla() override {}
+      uint16_t kapanisKodu() const override { return 0; }
+      const char *kapanisSebebi() const override { return ""; }
+      const char *hata() const override { return ""; }
+      int httpDurum() const override { return 0; }
+      const char *httpGovde() const override { return ""; }
+      bool baglantiHatasi() const override { return bagHata; }
+      bool sessizlikSeyrelt() const override { return false; }
+    };
+    static SahteRtcTam srt;
+    run(WAKE_HOLDOFF_MS + 300);
+    Serial.all.clear();
+    Tasima *eski = linkTasimaKullan(&srt);
+
+    // a) POST 400 -> ayar merdiveni iner ve ikinci denemede oturum açılır
+    linkWake();
+    CHECK(runUntil(LINK_LISTEN, 6000), "400 sonrasinda baglanmadi (%s)", linkStateName());
+    CHECK(srt.baglanti == 2 && logHas("daha sade ayarla deneniyor (basamak 1)"), "400 merdiveni inemedi");
+
+    // b) Kullanıcı konuşur -> output_transcript -> SES -> fakePlayStart => [akış] kırılımı yazılır
+    run(300);                                // hazır sesi koruma süresi (200 ms) geçsin
+    int16_t eskiAmp = fakeMicAmp;
+    fakeMicAmp = 4000;
+    run(250);
+    fakeMicAmp = eskiAmp;
+    run(120);
+    srt.kuyruk.push_back({Tasima::OLAY, "{\"type\":\"session.input_transcript.delta\",\"delta\":\"Merhaba Nova\"}"});
+    run(100);
+    srt.kuyruk.push_back({Tasima::OLAY, "{\"type\":\"session.output_transcript.delta\",\"delta\":\"Selam.\"}"});
+    run(60);
+    {
+      std::string pcm;
+      for (int i = 0; i < 24 * 40; i++) { int16_t v = (i / 10) & 1 ? 4000 : -4000; pcm += (char)(v & 255); pcm += (char)((v >> 8) & 255); }
+      srt.kuyruk.push_back({Tasima::SES, pcm});
+    }
+    run(30);
+    fakePlayStart = true;
+    run(20);
+    CHECK(logHas("[akış] cevap #") && logHas("son sesten ilk yazı ") && logHas("ilk ses ") &&
+          logHas("hoparlör ") && logHas("yazı->ses "),
+          "akis kirilimi yazilmadi: %s", Serial.all.c_str() + (Serial.all.size() > 600 ? Serial.all.size() - 600 : 0));
+
+    // c) Yazılı soru, cihaz bildirimi, araç çağrısı, mik taşma sayacı ve veda
+    linkSay("Hava nasıl?");
+    run(2500);
+    CHECK(srt.sonSoru.find("Hava nasıl?") != std::string::npos, "yazili soru veri kanalina gitmedi");
+    linkNotify("Zamanlayıcı bitti.");
+    run(200);
+    CHECK(srt.sonNot.find("Zamanlayıcı bitti.") != std::string::npos, "bildirim veri kanalina gitmedi");
+
+    int tr0 = toolRuns;
+    srt.kuyruk.push_back({Tasima::OLAY, "{\"type\":\"response.event\",\"delegation_id\":\"d9\",\"event\":{\"type\":\"response.output_item.done\","
+                                        "\"item\":{\"type\":\"function_call\",\"call_id\":\"c_rtc\",\"name\":\"set_volume\",\"arguments\":\"{\\\"level\\\":45}\"}}}"});
+    run(200);
+    CHECK(toolRuns == tr0 + 1 && srt.toolSonuc == 1 && srt.continueN == 1, "RTC arac cagrisi/devam gitmedi (%d/%d/%d)", toolRuns - tr0, srt.toolSonuc, srt.continueN);
+
+    fakeMicDrops += 3;
+    linkPrintStats();
+    CHECK(logHas("mik taşma 3"), "mik tasma sayaci durum satirina yazilmadi");
+
+    linkSleep();
+    CHECK(runUntil(LINK_IDLE, 3000), "uyumadi");
+    CHECK(srt.closeN == 1, "session.close veri kanalina gitmedi");
+
+    // d) İkinci oturum: önceki konuşma POST gövdesine (input) taşınır
+    run(WAKE_HOLDOFF_MS + 300);
+    linkWake();
+    CHECK(runUntil(LINK_LISTEN, 6000), "ikinci RTC oturumu acilmadi");
+    CHECK(srt.sonPostGovde.find("\"input\"") != std::string::npos && srt.sonPostGovde.find("Merhaba Nova") != std::string::npos,
+          "gecmis POST govdesine tasinmadi");
+    linkSleep();
+    CHECK(runUntil(LINK_IDLE, 3000), "uyumadi");
+
+    // e) 401 ölümcül hata: yeniden denemeden uyur
+    run(WAKE_HOLDOFF_MS + 300);
+    Serial.all.clear();
+    srt.olumcul401 = true;
+    int b0 = srt.baglanti;
+    linkWake();
+    CHECK(runUntil(LINK_IDLE, 3000), "401 olumcul hatada durmadi (%s)", linkStateName());
+    CHECK(srt.baglanti == b0 + 1 && logHas("HATA:"), "401 sonrasinda yeniden denedi (%d)", srt.baglanti - b0);
+
+    CHECK(linkTasimaKullan(eski) == &srt, "eski tasimaya donulmedi");
+  }
+
+  // ---- 37) 2.9.25: yumuşak sönümleme, hibrit hızlı kesme, RTC ön tampon 180 ms ve kesintisiz [akış] ----
+  {
+    printf("Test 37: PlayEngine::softFlush, onTamponMs, hizli kesme ve kesintisiz akis\n");
+
+    // a) PlayEngine::softFlush: 80 ms sönümleme + yeni ses korunumu + isActive()
+    {
+      static uint8_t ring[48000];               // 1000 ms @ 24 kHz
+      PlayEngine eng;
+      const int B = 240;                        // 10 ms
+      eng.init(ring, sizeof(ring), B, (size_t)B * 2 * 4);   // 40 ms ön tampon
+      std::vector<int16_t> s1(B * 20, 10000);   // 200 ms @ +10000
+      eng.write((const uint8_t *)s1.data(), s1.size() * 2);
+      int16_t stereo[B * 2], scratch[B];
+      for (int k = 0; k < 5; k++) eng.renderBlock(stereo, scratch, (uint32_t)(k * 10));
+      CHECK(eng.isActive(), "calma aktif olmali");
+      CHECK(!eng.takeEnd(), "henuz bitmemeli");
+      eng.softFlush((size_t)B * 4);             // 40 ms sönümle
+      CHECK(!eng.isActive(), "softFlush aninda isActive false donmeli");
+      std::vector<int16_t> s2(B * 8, 20000);    // 80 ms yeni tur sesi hemen arkasına
+      eng.write((const uint8_t *)s2.data(), s2.size() * 2);
+      uint16_t pFirst = eng.renderBlock(stereo, scratch, 60);
+      uint16_t pMid = eng.renderBlock(stereo, scratch, 70);
+      uint16_t pEnd1 = eng.renderBlock(stereo, scratch, 80);
+      uint16_t pEnd2 = eng.renderBlock(stereo, scratch, 90);
+      CHECK(pFirst < 10000 && pMid < pFirst && pEnd2 < pMid && stereo[B * 2 - 2] == 0,
+            "sonumleme azalmadi: %u -> %u -> %u -> %u", pFirst, pMid, pEnd1, pEnd2);
+      CHECK(eng.takeEnd(), "sonumleme bitince evEnd uretilmeli");
+      // Yeni turun sesi (+20000) korunup ön tampon sonrası çalınmalı
+      uint16_t pNew = 0;
+      for (int k = 0; k < 6; k++) { uint16_t pk = eng.renderBlock(stereo, scratch, (uint32_t)(100 + k * 10)); if (pk > pNew) pNew = pk; }
+      CHECK(pNew >= 19000, "yeni ses korunmadi (tepe %u)", pNew);
+    }
+
+    // b) Tasima::onTamponMs + hibrit hızlı kesme + kesintisiz devam
+    struct SahteRtcFast : public Tasima {
+      bool ac = false;
+      std::vector<std::pair<int, std::string>> kuyruk;
+      std::string cur;
+      char tx[64 * 1024];
+      const char *ad() const override { return "sahte-rtc-fast"; }
+      bool baglan(const char *, uint16_t, const char *, const char *, uint32_t) override { ac = true; kuyruk.clear(); return true; }
+      bool acik() const override { return ac; }
+      void kapat() override { ac = false; }
+      char *txTampon() override { return tx; }
+      size_t txKap() const override { return sizeof(tx); }
+      bool olayGonder(size_t n) override {
+        std::string m(tx, n);
+        if (m.find("\"session.start\"") != std::string::npos)
+          kuyruk.push_back({OLAY, "{\"type\":\"session.started\",\"session\":{\"id\":\"rf\"}}"});
+        else if (m.find("\"session.close\"") != std::string::npos)
+          kuyruk.push_back({OLAY, "{\"type\":\"session.closed\",\"reason\":\"close_requested\"}"});
+        return true;
+      }
+      bool sesGonder(const int16_t *, size_t) override { return ac; }
+      int al() override {
+        if (!ac) return KAPANDI;
+        if (kuyruk.empty()) return YOK;
+        cur = kuyruk.front().second;
+        return kuyruk.front().first;
+      }
+      const uint8_t *gelen() override { return (const uint8_t *)cur.data(); }
+      size_t gelenUzunluk() const override { return cur.size(); }
+      bool gelenKesildi() const override { return false; }
+      size_t gelenKap() const override { return 0; }
+      void birak() override { if (!kuyruk.empty()) kuyruk.erase(kuyruk.begin()); }
+      bool yokla() override { return false; }
+      uint32_t yoklamaYasi() const override { return 0; }
+      TasimaSayac sayac() const override { return TasimaSayac(); }
+      void rttSifirla() override {}
+      void rttEnCokSifirla() override {}
+      uint16_t kapanisKodu() const override { return 0; }
+      const char *kapanisSebebi() const override { return ""; }
+      const char *hata() const override { return ""; }
+      int httpDurum() const override { return 0; }
+      const char *httpGovde() const override { return ""; }
+      bool sessizlikSeyrelt() const override { return false; }
+      int onTamponMs() const override { return RTC_PREBUF_MS; }
+    };
+    static SahteRtcFast srf;
+    run(WAKE_HOLDOFF_MS + 300);
+    Serial.all.clear();
+    fakeNetHeldMs = 0;
+    fakeIsPlaying = false;
+    int sf0 = spkSoftFlushes;
+    Tasima *eski37 = linkTasimaKullan(&srf);
+    linkSetBargeIn(true);
+    linkWake();
+    CHECK(runUntil(LINK_LISTEN, 6000), "fast-rtc acilmadi");
+    CHECK(fakePrebuf == RTC_PREBUF_MS, "RTC on tampon %d != %d", fakePrebuf, RTC_PREBUF_MS);
+
+    std::string pcm40;
+    for (int i = 0; i < 24 * 40; i++) { int16_t v = (i / 10) & 1 ? 4000 : -4000; pcm40 += (char)(v & 255); pcm40 += (char)((v >> 8) & 255); }
+    auto keepSpeaking = [&](uint32_t ms) {
+      for (uint32_t t = 0; t < ms; t += 100) {
+        srf.kuyruk.push_back({Tasima::SES, pcm40});
+        run(100);
+      }
+    };
+    keepSpeaking(100);
+    CHECK(linkState() == LINK_SPEAK, "konusmaya gecmedi");
+
+    // Guard içinde net söz uzun olsa da kesmez
+    fakeNetHeldMs = 700;
+    keepSpeaking(200);
+    CHECK(linkState() == LINK_SPEAK && spkSoftFlushes == sf0, "barge guard icinde kesmemeli");
+
+    // Guard geçtikten sonra kısa "hı hı" (300 ms) kesmez
+    fakeNetHeldMs = 0;
+    keepSpeaking(GPTLIVE_BARGE_GUARD_MS + 100);
+    fakeNetHeldMs = 300;
+    keepSpeaking(200);
+    CHECK(linkState() == LINK_SPEAK && spkSoftFlushes == sf0, "kisa seste kesmemeli (%s)", linkStateName());
+
+    // 600 ms net söz -> döküm olmadan hibrit hızlı kesme + yumuşak sönümleme!
+    fakeBufferedMs = 180;
+    fakeNetHeldMs = 600;
+    run(60);
+    CHECK(linkState() == LINK_LISTEN && spkSoftFlushes == sf0 + 1 && spkLastFadeMs == BARGE_FADE_MS,
+          "hizli kesme calismadi (%s, sf=%d, fade=%d)", linkStateName(), spkSoftFlushes - sf0, spkLastFadeMs);
+    CHECK(logHas("hızlı kesme: 600 ms net söz") && logHas("sönümlendi"), "hizli kesme logu eksik");
+    fakeNetHeldMs = 0;
+    fakeBufferedMs = 0;
+
+    // Kesilen turun kalan akışının bitmesini bekle (dropTurn kapansın), sonra yeni cevap ama hoparlör zaten çalıyorsa
+    run(GPTLIVE_END_GAP_MS + 100);
+    Serial.all.clear();
+    fakeIsPlaying = true;
+    srf.kuyruk.push_back({Tasima::SES, pcm40});
+    run(40);
+    fakePlayStart = true;
+    run(40);
+    CHECK(logHas("ön tampon 0 ms, kesintisiz devam"), "kesintisiz devam akis satiri eksik");
+    size_t akisPos = Serial.all.find("[akış] cevap #");
+    CHECK(akisPos != std::string::npos && Serial.all.find("[akış] cevap #", akisPos + 1) == std::string::npos,
+          "akis satiri cift yazildi");
+    fakeIsPlaying = false;
+
+    linkSleep();
+    CHECK(runUntil(LINK_IDLE, 3000), "uyumadi");
+    CHECK(linkTasimaKullan(eski37) == &srf, "eski tasimaya donulmedi");
+    CHECK(strcmp(linkTasimaAdi(), "websocket") == 0, "baslangic tasimasi websocket olmali");
+    linkTasimaIste(&srf);
+    run(30);
+    CHECK(strcmp(linkTasimaAdi(), "sahte-rtc-fast") == 0, "linkTasimaIste uygulayamadi");
+    linkTasimaIste(nullptr);
+    run(30);
+    CHECK(strcmp(linkTasimaAdi(), "websocket") == 0, "linkTasimaIste(nullptr) websocket'e donmedi");
   }
 
   printf("\nSONUC: %s (%d hata)\n", fails ? "BASARISIZ" : "GECTI", fails);

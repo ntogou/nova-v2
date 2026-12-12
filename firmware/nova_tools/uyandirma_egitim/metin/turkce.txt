@@ -1,0 +1,141 @@
+tr:Bugün hava çok güzel, dışarı çıkalım mı?
+tr:Akşam yemeğinde ne yiyoruz?
+tr:Saat kaç oldu, geç kalıyorum.
+tr:Annemi aradım ama açmadı.
+tr:Yarın sabah erken kalkmam lazım.
+tr:Bu dizinin yeni bölümü çıkmış.
+tr:Kahve mi içersin çay mı?
+tr:Ödevi bitirdin mi?
+tr:Sınav haftası çok yoğun geçiyor.
+tr:Bilgisayar yine dondu, yeniden başlatayım.
+tr:Telefonun şarjı bitmek üzere.
+tr:Markete gidip ekmek alır mısın?
+tr:Kapıyı kapatmayı unutma.
+tr:Bu şarkıyı çok seviyorum.
+tr:Hafta sonu İzmir'de konser var.
+tr:Otobüs on dakika gecikmeli.
+tr:Bunu sonra konuşalım.
+tr:Neden bu kadar sessizsin?
+tr:Işıkları kapatır mısın lütfen?
+tr:Yemek çok güzel olmuş, eline sağlık.
+tr:Bence bu fikir hiç fena değil.
+tr:Toplantı saat üçte başlayacak.
+tr:Devre şemasını tekrar kontrol etmem lazım.
+tr:Lehim makinesi ısındı mı?
+tr:Pil gerilimi üç virgül yedi volt.
+tr:Hocaya mail atmayı unuttum.
+tr:Kardeşim bugün eve geliyor.
+tr:Kedi yine masanın üstüne çıkmış.
+tr:Pencereyi biraz aç, hava ağırlaştı.
+tr:Bu akşam film izleyelim mi?
+tr:Futbol maçı kaçta başlıyor?
+tr:Hadi artık gidelim.
+tr:Bir dakika bekle, geliyorum.
+tr:Şu kitabı bitirmem gerekiyor.
+tr:Yarın yağmur yağacakmış.
+tr:Bunu kim yaptı?
+tr:Çok yorgunum, biraz uzanacağım.
+tr:Doğum günün kutlu olsun.
+tr:Hesabı ben ödeyeyim.
+tr:Nerede buluşuyoruz?
+tr:Bugün laboratuvarda deney var.
+tr:Osiloskobu açar mısın?
+tr:Kodda bir hata var galiba.
+tr:Wifi şifresi neydi?
+tr:Bu kablo neden çalışmıyor?
+tr:Güzel bir gün geçirdim.
+tr:Aç mısın, bir şeyler söyleyelim mi?
+tr:Kulaklığımı gördün mü?
+tr:Arabayı nereye park ettin?
+tr:Sabah koşuya çıkalım.
+tr:Bu ay faturalar çok yüksek geldi.
+tr:Annem yarın bize gelecek.
+tr:Sesi biraz kısar mısın?
+tr:Ne dediğini duyamadım.
+tr:Tekrar söyler misin?
+tr:Tamam, anladım.
+tr:Olur, sorun değil.
+tr:Hiç fark etmez.
+tr:Gerçekten mi?
+tr:Aynen öyle.
+tr:Bilmiyorum, bakarım.
+tr:Haberleri izledin mi?
+tr:Bugün çok trafik var.
+tr:Kahvaltıya ne hazırlayalım?
+tr:Çamaşırları asmayı unutmuşum.
+tr:Bu proje teslim tarihine yetişmeyecek.
+tr:Sunumu kim hazırlıyor?
+tr:Mühendislik çok zevkli ama yorucu.
+tr:Elektrik kesildi galiba.
+tr:Pilleri şarja taktım.
+tr:Ekranın parlaklığı çok düşük.
+tr:Mikrofonu biraz yaklaştır.
+tr:Hoparlörden cızırtı geliyor.
+tr:Yarın sabah dokuzda dersim var.
+tr:Ders notlarını paylaşır mısın?
+tr:Kantinde ne var bugün?
+tr:Bu hafta çok yoğunum.
+tr:Akşam arkadaşlarla buluşacağız.
+tr:Hangi film güzel?
+tr:Balkonda oturalım.
+tr:Çay demlendi mi?
+tr:Şekerin var mı?
+tr:Ellerini yıka, yemek hazır.
+tr:Çok güzel bir manzara.
+tr:Denize girelim mi?
+tr:Kordon'da yürüyüşe çıkalım.
+tr:Vapur kaçta kalkıyor?
+tr:Alsancak'a gidiyorum.
+tr:Bornova'ya dolmuş var mı?
+tr:Kampüse nasıl gidiyorsun?
+tr:Nova bugün çok iyi çalıştı.
+tr:Nova'nın ekranı güzel oldu.
+tr:Nova'yı şarja tak.
+tr:Nova'yı yarın göstereceğim.
+tr:Bu cihazın adı Nova.
+tr:Nova ile konuşuyordum.
+tr:Novaya yeni yazılım yükledim.
+tr:Hey, bakar mısın?
+tr:Hey, burada mısın?
+tr:Hey, nasılsın bugün?
+tr:Hey dostum, ne haber?
+tr:Hey, kapıyı açar mısın?
+tr:Ne var ne yok?
+tr:Nasıl gidiyor?
+tr:Her şey yolunda mı?
+tr:Saat dokuz buçuk.
+tr:Bugün günlerden cuma.
+tr:Bir, iki, üç, dört, beş.
+tr:Altı, yedi, sekiz, dokuz, on.
+tr:Yüz yirmi üç lira tuttu.
+tr:Telefon çalıyor, açar mısın?
+tr:Kim arıyor?
+tr:Sonra ararım dedim.
+tr:Bu çok komik.
+tr:Gülmekten öldüm.
+tr:İnanamıyorum.
+tr:Harika bir haber.
+tr:Üzüldüm buna.
+tr:Geçmiş olsun.
+tr:İyi geceler.
+tr:Günaydın.
+tr:İyi akşamlar.
+tr:Görüşürüz.
+tr:Hoşça kal.
+tr:Teşekkür ederim.
+tr:Rica ederim.
+tr:Lütfen bekleyin.
+tr:Bir saniye.
+tr:Evet.
+tr:Hayır.
+tr:Belki.
+tr:Tabii ki.
+tr:Kesinlikle.
+tr:Hiç sanmıyorum.
+tr:Neyse, boş ver.
+tr:Hadi bakalım.
+tr:Haydi gel.
+tr:Oh, çok güzel.
+tr:Vay be.
+tr:Eyvah, unuttum.
+tr:Hay aksi.
