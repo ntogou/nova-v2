@@ -5,6 +5,7 @@
 #include <math.h>
 #include "echo_math.h"
 #include "resample.h"
+#include "seskayit.h"
 
 static int fails = 0;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("  !! BASARISIZ (%s:%d): ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -129,6 +130,39 @@ int main() {
     CHECK(adim >= 8 && adim <= 12, "geri acilma %d blok (~10)", adim);
   }
 
+  printf("== 3e) net söz (2.9.16): Nova tek başına ve sızan yankıda hiç, kullanıcının net sözünde 3. parçada\n");
+  {
+    echomath::EchoGate h;
+    h.set(-30.0f, 8.0f, 8);
+    h.netDb = 10.0f; h.netNeed = 3;
+    unsigned sd = 4242;
+    auto jit = [&]() { sd = sd * 1103515245u + 12345u; return ((sd >> 16) % 600) / 100.0f - 3.0f; };
+    for (int i = 0; i < 300; i++) h.decide(4000, 4000 * powf(10.0f, (-15.0f + jit()) / 20.0f));   // öğrenme
+    int yanlis = 0;
+    for (int i = 0; i < 600; i++) {                      // 20 sn Nova tek başına
+      h.decide(4000, 4000 * powf(10.0f, (-15.0f + jit()) / 20.0f));
+      yanlis += h.net;
+    }
+    CHECK(yanlis == 0, "Nova tek basinayken net soz: %d/600", yanlis);
+    // sızan yankı eşiğin 5 dB üstünde 6 parça: kapı açılır ama net değil
+    float esik = h.thresholdDb();
+    bool kapi = false, net = false;
+    for (int i = 0; i < 6; i++) { kapi |= h.decide(4000, 4000 * powf(10.0f, (esik + 5.0f) / 20.0f)); net |= h.net; }
+    CHECK(kapi && !net, "eşiğin 5 dB üstündeki sızıntı: kapı %d net %d", (int)kapi, (int)net);
+    for (int i = 0; i < 20; i++) h.decide(4000, 4000 * powf(10.0f, -15.0f / 20.0f));
+    // kullanıcı eşiğin 15 dB üstünde konuşuyor (28 Kasım WAV'ı: yankı silme sonrası -7…-14 dBFS, sızıntı -35…-46)
+    esik = h.thresholdDb();
+    int ilk = -1;
+    for (int i = 0; i < 6; i++) {
+      h.decide(4000, 4000 * powf(10.0f, (esik + 15.0f) / 20.0f));
+      if (h.net && ilk < 0) ilk = i;
+    }
+    CHECK(ilk == 2, "net soz %d. parcada (2 olmali)", ilk);
+    bool sustu = false;                                  // Nova sustu (zarf sönerken de): net söz aranmaz
+    for (int i = 0; i < 30; i++) { h.decide(10, 4000); sustu |= h.net; }
+    CHECK(!sustu, "Nova susarken net soz");
+  }
+
   printf("== 3d) kullanıcı eşiğin biraz altında konuşunca eşik tırmanmaz, sonra normal sesle açılır (2.9.0)\n");
   {
     echomath::EchoGate h;
@@ -184,6 +218,209 @@ int main() {
   b2.process(big + 240, 240, o2 + 160);
   CHECK(!memcmp(o1, o2, sizeof(o1)), "blok bolununce sonuc degisti");
   (void)prevPh;
+
+  printf("== 5) teşhis kaydı (2.9.6): dört iz, halka, donma, WAV başlığı\n");
+  {
+    seskayit::Halka k;
+    static int ayrilan = 0;
+    auto al = [](size_t n) -> void * { ayrilan++; return malloc(n); };
+    auto birak = [](void *p) { ayrilan--; free(p); };
+    CHECK(k.kur(al, birak, 1000) && k.hazir() && ayrilan == 4 && k.ornekSayisi() == 0, "kurulmadi");
+    int16_t h[300], r[300], a[300], o[4 * 1200];
+    // 7 parça x 300 = 2100 örnek: halka (1000) iki kez döner. Değer = sıra numarası (iz başına farklı).
+    uint32_t sira = 0;
+    for (int p = 0; p < 7; p++) {
+      for (int i = 0; i < 300; i++) { h[i] = (int16_t)(sira + i); r[i] = (int16_t)(-(int)(sira + i)); a[i] = (int16_t)((sira + i) / 2); }
+      k.yaz(h, r, a, (p % 2) == 0, 300);        // kapı: çift parçalar açık
+      sira += 300;
+    }
+    CHECK(k.ornekSayisi() == 1000, "ornek %u", (unsigned)k.ornekSayisi());
+    CHECK(k.oku(seskayit::HAM, 0, o, 1000, 1.0f) == 1000, "okunamadi");
+    bool sirali = true;
+    for (int i = 0; i < 1000; i++) if (o[i] != (int16_t)(1100 + i)) { sirali = false; break; }
+    CHECK(sirali, "en eskiden sirali degil: ilk %d (1100 olmali)", o[0]);
+    // model izi: örnek 1100..1199 parça 3'te (kapalı) -> 0; 1200..1499 parça 4 (açık) -> aec değeri
+    k.oku(seskayit::MODEL, 0, o, 1000, 1.0f);
+    CHECK(o[0] == 0 && o[99] == 0 && o[100] == (int16_t)(1200 / 2) && o[399] == (int16_t)(1499 / 2) && o[400] == 0,
+          "model izi kapiya uymuyor: %d %d %d %d %d", o[0], o[99], o[100], o[399], o[400]);
+    // dört kanal yan yana, kazanç ref'e uygulanmaz, kırpılır
+    CHECK(k.oku(-1, 999, o, 10, 2.0f) == 1, "son ornek: tek ornek kalmaliydi");
+    CHECK(o[0] == (int16_t)(2099 * 2) && o[1] == (int16_t)(-2099) && o[2] == (int16_t)(2099 / 2 * 2) && o[3] == o[2],
+          "karisik: %d %d %d %d", o[0], o[1], o[2], o[3]);
+    int16_t yuksek[1] = {30000}, z[1] = {0};
+    k.yaz(yuksek, z, yuksek, true, 1);
+    k.oku(-1, 999, o, 1, 2.0f);
+    CHECK(o[0] == 32767 && o[2] == 32767, "kirpilmadi: %d %d", o[0], o[2]);
+    // donukken yazılmaz
+    k.donuk = true;
+    uint32_t y0 = k.yazilan;
+    k.yaz(h, r, a, true, 300);
+    CHECK(k.yazilan == y0, "donukken yazildi");
+    k.donuk = false;
+    // sayaç taşmaya yaklaşınca yer korunur
+    k.yazilan = 0x80000000u + 37;
+    uint32_t eskiYer = k.yazilan % k.kap;
+    for (int i = 0; i < 300; i++) h[i] = 7;
+    k.yaz(h, r, a, true, 300);
+    CHECK(k.yazilan < 0x80000000u && (k.yazilan - 300) % k.kap == eskiYer && k.ornekSayisi() == 1000, "tasma: yer kaydi");
+    k.oku(seskayit::HAM, 700, o, 300, 1.0f);
+    CHECK(o[0] == 7 && o[299] == 7, "tasmadan sonra son ornekler yanlis");
+    // WAV başlığı
+    uint8_t w[44];
+    seskayit::wavBaslik(w, 1000, 4, 16000);
+    CHECK(!memcmp(w, "RIFF", 4) && !memcmp(w + 8, "WAVEfmt ", 8) && !memcmp(w + 36, "data", 4), "wav imzalar");
+    CHECK(w[22] == 4 && (w[24] | w[25] << 8 | w[26] << 16) == 16000 && w[34] == 16 && w[32] == 8, "wav bicim");
+    CHECK((uint32_t)(w[40] | w[41] << 8 | w[42] << 16 | w[43] << 24) == 8000 &&
+          (uint32_t)(w[4] | w[5] << 8 | w[6] << 16 | w[7] << 24) == 8036, "wav uzunluk");
+    CHECK(seskayit::izCoz("model") == 3 && seskayit::izCoz("") == 3 && seskayit::izCoz("ham") == 0 && seskayit::izCoz("ref") == 1 &&
+          seskayit::izCoz("aec") == 2 && seskayit::izCoz("hepsi") == -1 && seskayit::izCoz("x") == -2, "iz adlari");
+    k.sok(birak);
+    CHECK(!k.hazir() && ayrilan == 0 && k.ornekSayisi() == 0 && k.oku(0, 0, o, 1, 1.0f) == 0, "birakilmadi");
+    // ayırma yarıda başarısızsa hepsi bırakılır
+    static int kalan = 2;
+    auto azAl = [](size_t n) -> void * { if (kalan-- <= 0) return nullptr; ayrilan++; return malloc(n); };
+    CHECK(!k.kur(azAl, birak, 1000) && !k.hazir() && ayrilan == 0, "yarim ayirma birakilmadi");
+  }
+
+  printf("== 6) referans hizası (2.9.12): titreşimde sabit, gerçek atlamada yeni değer\n");
+  {
+    echomath::RefHiza h;
+    CHECK(!h.besle(100, false) && h.deger == 100 && !h.oturdu, "oturmadan once ortancayi izlemeli");
+    CHECK(!h.besle(103, false) && h.deger == 103, "oturmadan once ortancayi izlemeli (2)");
+    CHECK(!h.besle(101, true) && h.deger == 101 && h.oturdu, "gecmis dolunca oturmali");
+    // görev gecikmesi titreşimi: ±16 örnek içinde, 2000 ölçüm
+    int32_t enCok = 0;
+    for (int i = 0; i < 2000; i++) {
+      int32_t j = rnd(17);                       // -17..16
+      if (j < -16) j = -16;
+      if (j > enCok) enCok = j;
+      if (-j > enCok) enCok = -j;
+      CHECK(!h.besle(101 + j, true), "titresimde deger degismemeli (%d)", (int)j);
+    }
+    CHECK(h.deger == 101 && h.atlama == 0, "titresimden sonra 101 kalmali: %ld, atlama %u", (long)h.deger, (unsigned)h.atlama);
+    int32_t sp = h.sapmaAl();
+    CHECK(sp == enCok && h.sapmaAl() == 0, "sapma %ld, beklenen %ld; okununca sifirlanmali", (long)sp, (long)enCok);
+    // tek tük büyük sapmalar (ardışık değil): değişmez
+    for (int i = 0; i < 200; i++) CHECK(!h.besle(i % 3 == 0 ? 101 + 40 : 101 + 2, true), "tek sapmada degismemeli");
+    CHECK(h.deger == 101 && h.atlama == 0, "tek sapmalardan sonra 101 kalmali");
+    // 2.9.21: işlemci yükü altında ortanca uzun süre 30-60 örnek kayıyor (29 Kasım 02:11, WebRTC): değişmez
+    for (int i = 0; i < 400; i++) CHECK(!h.besle(101 + ((i / 15) & 1 ? 47 : -30) + rnd(5), true), "yuk titresiminde degismemeli");
+    CHECK(h.deger == 101 && h.atlama == 0, "yuk titresiminden sonra 101 kalmali: %ld", (long)h.deger);
+    // gerçek atlama: 160 örnek (10 ms boşalma); 9 ölçüm yetmez, 10. ölçümde geçer
+    for (int i = 0; i < 9; i++) CHECK(!h.besle(261 + (i & 1), true), "9 olcumde gecmemeli");
+    CHECK(h.deger == 101, "9 olcumde degismemeli");
+    CHECK(h.besle(261, true) && h.deger == 261 && h.atlama == 1, "10. olcumde 261'e gecmeli: %ld", (long)h.deger);
+    for (int i = 0; i < 100; i++) CHECK(!h.besle(261 + rnd(10), true), "yeni degerde titresim");
+    CHECK(h.deger == 261 && h.atlama == 1, "yeni degerde kalmali");
+    // aşağı yönde atlama da (bir blok)
+    for (int i = 0; i < 10; i++) h.besle(101, true);
+    CHECK(h.deger == 101 && h.atlama == 2, "asagi atlama: %ld", (long)h.deger);
+    // sıfırlama (mikrofon saati yeniden kuruldu): geçmiş dolana kadar yine izler
+    h.sifirla();
+    CHECK(!h.besle(5000, false) && h.deger == 5000 && !h.oturdu, "sifirlaninca izlemeli");
+    CHECK(!h.besle(5003, true) && h.deger == 5003 && h.oturdu && h.atlama == 2, "sifirlamadan sonra oturma atlama sayilmaz");
+  }
+
+  printf("== 7) 1 kHz alçak geçiren (bant ölçümü)\n");
+  {
+    const int NB = 16000;
+    int16_t *x = new int16_t[NB];
+    struct { float hz, lo, hi; } d[] = {{200, 0.95f, 1.01f}, {1000, 0.40f, 0.60f}, {4000, 0.0f, 0.01f}, {7000, 0.0f, 0.002f}};
+    for (auto &t : d) {
+      for (int i = 0; i < NB; i++) x[i] = (int16_t)lroundf(10000.0f * sinf(2 * (float)M_PI * t.hz * i / 16000.0f));
+      echomath::AltBant b;
+      double hep, lo = 0, all = 0;
+      for (int k = 0; k < NB; k += 512) {
+        int n = NB - k < 512 ? NB - k : 512;
+        double l = b.enerji(x + k, n, hep);
+        if (k >= 2048) { lo += l; all += hep; }   // süzgecin oturması için ilk 128 ms atlanır
+      }
+      float oran = (float)(lo / all);
+      CHECK(oran >= t.lo && oran <= t.hi, "%.0f Hz: alt bant orani %.4f (beklenen %.3f-%.3f)", t.hz, oran, t.lo, t.hi);
+    }
+    // parçalara bölmek tek seferde işlemekle aynı sonucu verir (süzgeç durumu sürer)
+    for (int i = 0; i < NB; i++) x[i] = rnd(8000);
+    echomath::AltBant b1, b2;
+    double h1, h2, l1 = b1.enerji(x, NB, h1), l2 = 0, a2 = 0;
+    for (int k = 0; k < NB; k += 500) { int n = NB - k < 500 ? NB - k : 500; l2 += b2.enerji(x + k, n, h2); a2 += h2; }
+    CHECK(fabs(l1 - l2) <= 1e-6 * l1 && fabs(h1 - a2) <= 1e-9 * h1, "parcali islem farkli: %.6g / %.6g", l1, l2);
+    delete[] x;
+  }
+
+  printf("== 8) hızlı kesme sayacı (2.9.28): Nova'nın kelime arası boşlukları sözü bölmez, \"hı hı\" 550 ms'ye varmaz\n");
+  {
+    // Parça 32 ms. Nova'nın referansı 4000, her 6. parça kelime arası (20 < farMin). Yankı -30 dB (eşiğin altı).
+    // Kullanıcı eşiğin 18 dB üstünde, her 5. parçası sessiz harf (eşiğin 2 dB üstü).
+    const uint32_t P = 32;
+    auto kur = [](echomath::EchoGate &g, echomath::NetSozSayac &c) {
+      g = echomath::EchoGate();
+      g.set(-30.0f, 8.0f, 8);
+      g.netDb = 10.0f;
+      g.netNeed = 3;
+      c = echomath::NetSozSayac();
+      c.devamDb = 5.0f;
+    };
+    auto ref = [](int i) { return i % 6 == 5 ? 20.0f : 4000.0f; };
+    // tek parça: kullanıcı sesi (dB, eşiğe göre; -99 = yok), yankı + kullanıcı
+    auto parca = [&](echomath::EchoGate &g, echomath::NetSozSayac &c, int i, float kulDb, float &esikSon) {
+      float r = ref(i);
+      float yanki = r * 0.0316f;
+      float esikTahmin = g.esik > 0 ? g.esik : 300.0f;
+      float kul = kulDb > -90 ? esikTahmin * powf(10.0f, kulDb / 20.0f) : 0.0f;
+      float out = sqrtf(yanki * yanki + kul * kul);
+      g.decide(r, out);
+      esikSon = g.esik;
+      return c.adim(g.refEnv > g.farMin, g.net, g.netRun, out, g.esik, P);
+    };
+    echomath::EchoGate g;
+    echomath::NetSozSayac c;
+    float e = 0;
+    // a) 1 sn gerçek söz (Nova konuşurken): 550'yi geçmeli
+    kur(g, c);
+    int i = 0;
+    for (; i < 90; i++) parca(g, c, i, -99, e);                     // ~3 sn yalnızca Nova
+    CHECK(c.sozMs == 0, "yalnizca yankida sayac %u", c.sozMs);
+    uint32_t enCok = 0, gecti = 0;
+    for (int k = 0; k < 32; k++, i++) {                              // ~1 sn söz
+      uint32_t v = parca(g, c, i, k % 5 == 4 ? 2.0f : 18.0f, e);
+      if (v > enCok) enCok = v;
+      if (!gecti && v >= 550) gecti = (uint32_t)(k + 1) * P;
+    }
+    CHECK(enCok >= 550, "1 sn sozde sayac en cok %u ms (550 olmali)", enCok);
+    CHECK(gecti && gecti <= 800, "550'ye %u ms'de vardi", gecti);
+    printf("   1 sn söz: sayaç en çok %u ms, 550'ye %u ms'de vardı\n", enCok, gecti);
+    // b) yalnızca yankı 2 sn: sıfıra döner, artmaz
+    for (int k = 0; k < 64; k++, i++) parca(g, c, i, -99, e);
+    CHECK(c.sozMs == 0, "sozden sonra yankida sayac sifirlanmadi: %u", c.sozMs);
+    // c) "hı hı": 320 ms
+    enCok = 0;
+    for (int k = 0; k < 10; k++, i++) { uint32_t v = parca(g, c, i, 18.0f, e); if (v > enCok) enCok = v; }
+    for (int k = 0; k < 20; k++, i++) { uint32_t v = parca(g, c, i, -99, e); if (v > enCok) enCok = v; }
+    CHECK(enCok > 0 && enCok < 550, "hi hi (320 ms) sayac %u", enCok);
+    printf("   \"hı hı\" 320 ms: sayaç en çok %u ms\n", enCok);
+    // d) iki "hı" (256 ms + 160 ms boşluk + 256 ms): boşluk sayılmaz, 550'ye varmaz
+    enCok = 0;
+    for (int k = 0; k < 8; k++, i++) { uint32_t v = parca(g, c, i, 18.0f, e); if (v > enCok) enCok = v; }
+    for (int k = 0; k < 5; k++, i++) { uint32_t v = parca(g, c, i, -99, e); if (v > enCok) enCok = v; }
+    for (int k = 0; k < 8; k++, i++) { uint32_t v = parca(g, c, i, 18.0f, e); if (v > enCok) enCok = v; }
+    for (int k = 0; k < 20; k++, i++) parca(g, c, i, -99, e);
+    CHECK(enCok > 256 && enCok < 550, "iki hi sayac %u (256-550 olmali)", enCok);
+    printf("   iki \"hı\" (boşluk 160 ms): sayaç en çok %u ms\n", enCok);
+    // e) "hı" sonrası sızan yankı: eşiğin 3 dB üstü her 3. parçada, eşiğin 7 dB üstü her 9. parçada (288 ms arayla)
+    enCok = 0;
+    for (int k = 0; k < 8; k++, i++) parca(g, c, i, 18.0f, e);
+    for (int k = 0; k < 90; k++, i++) {
+      uint32_t v = parca(g, c, i, k % 9 == 8 ? 7.0f : (k % 3 == 2 ? 3.0f : -99), e);
+      if (v > enCok) enCok = v;
+    }
+    CHECK(enCok < 550, "sizan yanki sayaci %u ms'ye tasidi", enCok);
+    printf("   \"hı\" + 3 sn sızan yankı: sayaç en çok %u ms\n", enCok);
+    // f) Nova gerçekten susunca (referans 0, zarf söner) sayaç sıfır
+    for (int k = 0; k < 5; k++, i++) parca(g, c, i, 18.0f, e);
+    for (int k = 0; k < 40; k++) { g.decide(0, 0); c.adim(g.refEnv > g.farMin, g.net, g.netRun, 0, g.esik, P); }
+    CHECK(c.sozMs == 0, "Nova sustuktan sonra sayac %u", c.sozMs);
+    CHECK(e > 0, "esik hic yazilmadi");
+  }
 
   printf("\nSONUC: %s (%d hata)\n", fails ? "BASARISIZ" : "GECTI", fails);
   return fails ? 1 : 0;

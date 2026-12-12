@@ -7,6 +7,9 @@
 #ifndef NOVA_HOST_TEST
 #include <Arduino.h>
 #include <NetworkClientSecure.h>
+#include "esp_heap_caps.h"
+#include "mbedtls/platform.h"
+#include "config.h"
 #endif
 
 size_t chunkCoz(char *p, size_t len) {
@@ -60,9 +63,91 @@ int httpAyir(char *ham, size_t len, char **govde, size_t *govdeLen) {
 }
 
 #ifndef NOVA_HOST_TEST
-int httpsIstek(const char *host, const char *yontem, const char *yol, const char *ekBasliklar, const char *govde,
-               size_t govdeLen, char *buf, size_t cap, char **cevap, size_t *cevapLen, uint32_t zamanAsimiMs,
-               char *hata, size_t hcap) {
+// ---------------------------------------------------------------- TLS yedeği (2.9.1)
+// 22 Ekim 22:25: kart açılır açılmaz her bağlantı "SSL - Memory allocation failed" ile düştü (iç RAM boş
+// 119 KB, en büyük blok 30 KB). Sabah aynı rakamlarla bağlanıyordu: sorun toplam yer değil, ikinci 16,7 KB'lık
+// tampona yetecek ikinci bir bloğun olmaması.
+namespace {
+const size_t TLS_YEDEK_BAYT = 17 * 1024;
+void *tlsYedek[2] = {nullptr, nullptr};
+volatile bool tlsOturumda = false;
+portMUX_TYPE tlsKilit = portMUX_INITIALIZER_UNLOCKED;
+}
+
+namespace {
+volatile bool tlsPs = false;
+void *tlsCalloc(size_t n, size_t boy) {
+  void *p = heap_caps_calloc(n, boy, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  return p ? p : heap_caps_calloc(n, boy, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+void tlsFree(void *p) { heap_caps_free(p); }      // önceden iç RAM'den ayrılanı da bırakır
+}
+
+bool tlsPsramKur() {
+  if (!heap_caps_get_free_size(MALLOC_CAP_SPIRAM)) return false;
+  tlsPs = mbedtls_platform_set_calloc_free(tlsCalloc, tlsFree) == 0;
+  if (tlsPs) tlsYedekBirak();
+  return tlsPs;
+}
+bool tlsPsramda() { return tlsPs; }
+
+namespace {
+int tlsHataArt = 0;
+void *icCalloc(size_t n, size_t boy) { return heap_caps_calloc(n, boy, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); }
+}
+bool tlsSonuc(bool basarili) {
+  if (!tlsPs) return false;
+  if (basarili) { tlsHataArt = 0; return false; }
+  if (++tlsHataArt < TLS_PSRAM_HATA_SINIRI) return false;
+  mbedtls_platform_set_calloc_free(icCalloc, tlsFree);   // PSRAM'den ayrılanlar tlsFree ile yine bırakılır
+  tlsPs = false;
+  return true;
+}
+
+bool tlsYedekAl() {
+  if (tlsPs) return true;                          // TLS PSRAM'de: yedek gerekmez
+  if (tlsOturumda) return false;
+  bool tamam = true;
+  for (int i = 0; i < 2; i++) {
+    portENTER_CRITICAL(&tlsKilit);
+    bool bos = tlsYedek[i] == nullptr;
+    portEXIT_CRITICAL(&tlsKilit);
+    if (!bos) continue;
+    void *p = heap_caps_malloc(TLS_YEDEK_BAYT, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!p) { tamam = false; continue; }
+    portENTER_CRITICAL(&tlsKilit);
+    if (!tlsYedek[i]) { tlsYedek[i] = p; p = nullptr; }
+    portEXIT_CRITICAL(&tlsKilit);
+    if (p) heap_caps_free(p);
+  }
+  return tamam;
+}
+
+void tlsYedekBirak() {
+  void *p[2];
+  portENTER_CRITICAL(&tlsKilit);
+  p[0] = tlsYedek[0]; p[1] = tlsYedek[1];
+  tlsYedek[0] = tlsYedek[1] = nullptr;
+  portEXIT_CRITICAL(&tlsKilit);
+  for (int i = 0; i < 2; i++) if (p[i]) heap_caps_free(p[i]);
+}
+
+void tlsYedekOturum(bool acik) { tlsOturumda = acik; }
+
+int tlsBlokSay() {
+  void *p[3] = {nullptr, nullptr, nullptr};
+  int n = 0;
+  for (; n < 3; n++) {
+    p[n] = heap_caps_malloc(TLS_YEDEK_BAYT, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!p[n]) break;
+  }
+  for (int i = 0; i < 3; i++) if (p[i]) heap_caps_free(p[i]);
+  return n;
+}
+
+static int httpsIstekIc(const char *host, const char *yontem, const char *yol, const char *ekBasliklar, const char *govde,
+                        size_t govdeLen, char *buf, size_t cap, char **cevap, size_t *cevapLen, uint32_t zamanAsimiMs,
+                        char *hata, size_t hcap) {
   NetworkClientSecure c;
   c.useBuiltinCACertBundle();
   c.setHandshakeTimeout(10);
@@ -70,8 +155,13 @@ int httpsIstek(const char *host, const char *yontem, const char *yol, const char
     char e[100] = "";
     c.lastError(e, sizeof(e));
     snprintf(hata, hcap, "bağlanılamadı%s%s", e[0] ? ": " : "", e);
+    if (tlsSonuc(false)) {
+      size_t o = strlen(hata);
+      snprintf(hata + o, hcap - o, " (TLS PSRAM'de art arda kurulamadı: bu açılışta iç RAM düzenine dönüldü)");
+    }
     return -1;
   }
+  tlsSonuc(true);
   c.printf("%s %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: nova\r\nConnection: close\r\n", yontem, yol, host);
   if (ekBasliklar) c.print(ekBasliklar);
   if (govde) c.printf("Content-Length: %u\r\n", (unsigned)govdeLen);
@@ -93,6 +183,16 @@ int httpsIstek(const char *host, const char *yontem, const char *yol, const char
   buf[n] = 0;
   int kod = httpAyir(buf, n, cevap, cevapLen);
   if (kod < 0) snprintf(hata, hcap, "cevap gelmedi (%u bayt)", (unsigned)n);
+  return kod;
+}
+
+int httpsIstek(const char *host, const char *yontem, const char *yol, const char *ekBasliklar, const char *govde,
+               size_t govdeLen, char *buf, size_t cap, char **cevap, size_t *cevapLen, uint32_t zamanAsimiMs,
+               char *hata, size_t hcap) {
+  tlsYedekBirak();                               // şifreli bağlantının iki tamponuna yer
+  int kod = httpsIstekIc(host, yontem, yol, ekBasliklar, govde, govdeLen, buf, cap, cevap, cevapLen, zamanAsimiMs,
+                         hata, hcap);
+  tlsYedekAl();                                  // bağlantı kapandı (istemci yok edildi): yedeği geri al
   return kod;
 }
 #endif

@@ -1,0 +1,9 @@
+key,type,encoding,value
+deneme,namespace,,
+ssid,data,string,test-ag
+pass,data,string,test-sifre
+key,data,string,sk-test-sahte-anahtar
+panel,data,string,panelsifre
+nova,namespace,,
+vol,data,i32,80
+vglive,data,i32,0

@@ -97,6 +97,9 @@ struct Provider {
   size_t (*buildToolResult)(char *out, size_t cap, const char *callId, const char *output);  // aracın sonucu
   size_t (*buildContinue)(char *out, size_t cap);                                     // sonuçlar gitti: arka model devam etsin
   size_t (*buildNote)(char *out, size_t cap, const char *text);                       // cihazdan modele not (ör. zamanlayıcı çaldı)
+  // Kötü ağ kipi (2.9.8): ses biçimini küçült (GPT-Live: 24 -> 16 kHz). Sonraki kurulumda geçerli. Yoksa nullptr.
+  void   (*setLowRate)(bool on);
+  bool   (*lowRate)();
 };
 
 // Bu uzunluktaki bir mesajdan en çok kaç bayt ses çıkabileceği (tampon yer kontrolü için)

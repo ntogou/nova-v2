@@ -1,4 +1,5 @@
-// "Hey Nova" uyandırma sözü: Espressif ESP-SR WakeNet10, hazır wn10_heynova modeli (heynova_model.c).
+// "Hey Nova" uyandırma sözü. 2.9.32'den beri iki motor: Nova'nın özel modeli (microWakeWord; uyanma_mww.h,
+// heynova_mww.h) ve Espressif ESP-SR WakeNet10, hazır wn10_heynova modeli (heynova_model.c).
 // Yalnızca kartta derlenir (link.cpp'ye LinkHooks üzerinden bağlanır; masaüstü testinde sahtesi var).
 //
 // Motor yalnızca oturum kapalıyken çalışır: oturum açılırken kaldırılır, iç RAM şifreli bağlantıya
@@ -20,3 +21,15 @@ bool wakeFeed(const int16_t *pcm, size_t n);     // 16 kHz mono ses; söz duyulu
 void wakeSetMode(int mode);                      // bir sonraki kurulumda geçerli olur
 int wakeMode();
 const char *wakeModeName(int mode);
+
+// 2.9.32: iki motor. ÖZEL: Nova'nın kendi eğitilmiş "Hey Nova" modeli (microWakeWord, uyanma_mww.h; bu derlemede
+// yoksa kullanılamaz). ESPRESSIF: hazır wn10_heynova (WakeNet10, yalnızca yapay sesle eğitilmiş). Seçim bir sonraki
+// kurulumda geçerli; kartta saklanması nova_live.ino'da ('N').
+enum : int { WAKE_ENG_ESPRESSIF = 0, WAKE_ENG_OZEL = 1 };
+void wakeSetEngine(int eng);
+int wakeEngine();                                // gerçekte kullanılan (özel yoksa Espressif)
+bool wakeOzelVar();
+const char *wakeEngineName(int eng);
+// Özel motorun son çağrıdan beri ölçümü (kayda yazmak için): çıkarım sayısı, ortalama/en uzun süre, en yüksek
+// ortalama olasılık. Kurulu değilse ya da Espressif motoru seçiliyse false.
+bool wakeOlcum(char *out, size_t cap);

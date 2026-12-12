@@ -1,0 +1,6 @@
+de:hey nova
+de:hey Nova!
+nl:hey nova
+fr:hey nova
+tr:hey nova
+de:hei nova

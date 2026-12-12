@@ -1,0 +1,13 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 83cc309..c18a295 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -40,6 +40,8 @@ if(("${IDF_TARGET}" STREQUAL "esp32s3") OR ("${IDF_TARGET}" STREQUAL "esp32p4")
+         spiffs
+         cjson
+         )
++    # Nova (Aşama 1): bileşen yöneticisi kapalı; idf_component.yml'deki bağımlılıklar burada açıkça (esp-dl, esp-dsp, dl_fft)
++    list(APPEND requires espressif__esp-dl espressif__esp-dsp espressif__dl_fft espressif__cjson)
+ 
+     IF (IDF_VERSION_MAJOR GREATER 4)
+         list(APPEND requires esp_partition)

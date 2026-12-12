@@ -1,0 +1,1116 @@
+Its operand must be an iterable .
+Emulating container types The following methods can be defined to implement container objects.
+Numeric characters include digit characters, and all characters that have the Unicode numeric value property, e.g.
+Buffer objects that do not need to perform any cleanup are not required to implement this method.
+In a string literal, these escapes denote a Unicode character with the given value.
+This length may be cached by the interpreter in a similar manner as value patterns.
+Traceback objects ----------------- Traceback objects represent the stack trace of an exception.
+p expression Evaluate expression in the current context and print its value.
+rtruediv (self, other) object.
+These annotations can be any valid Python expression.
+Multiple decorators are applied in nested fashion.
+The most derived metaclass is selected from the explicitly specified metaclass (if any) and the metaclasses (i.e.
+To get distinct values, use a dict comprehension instead.
+When a name is used in a code block, it is resolved using the nearest enclosing scope.
+No builtin Python types implement this operator.
+The most derived metaclass is one which is a subtype of all of these candidate metaclasses.
+The return value must be a string object.
+If any of those methods are defined for an object, it is said to be a descriptor.
+A debugger can implement a Jump command (aka Set Next Statement) by writing to this attribute.
+Rather than spelling it out in full details, here are some hints.
+by appending an item to a list), the default parameter value is in effect modified.
+Interaction with dynamic features Name resolution of free variables occurs at runtime, not at compile time.
+Example call to enable tracing with skip : import pdb; pdb.Pdb(skip 'django.
+See the documentation of view objects.
+add (self, other) object.
+Also, if the frame belonged to a generator , the generator is finalized.
+annotations A dictionary containing variable annotations collected during module body execution.
+It will only ever be used in that thread and with that interpreter.
+The match attempt can also bind some or all of the standalone names within the pattern.
+loader The loader object that the import machinery used to load the module.
+All other values are interpreted as true.
+The values of other take priority when d and other share keys.
+Note: A single pattern enclosed in parentheses without a trailing comma (e.g.
+Note that the default locale is not the system locale.
+Objects are never explicitly destroyed; however, when they become unreachable they may be garbage-collected.
+If the target is a subscription: The primary expression in the reference is evaluated.
+eq (self, other) object.
+str.capitalize() Return a copy of the string with its first character capitalized and the rest lowercased.
+The precise pattern binding rules vary per pattern type and are specified below.
+except OSError as e: ...
+A common cause of reference cycles is when an exception has been caught in a local variable.
+It supports no special operations.
+undisplay expression Do not display expression anymore in the current frame.
+This distinction will be important to understand the conceptual Python runtime.
+This is particularly useful for aliases.
+In the future, a check may be added to prevent this.
+The pattern (which may contain subpatterns) is matched against the subject value.
+See class getitem versus getitem for more details.
+The OR pattern is then considered successful.
+Naming and binding Binding of names ---------------- Names refer to objects.
+History, breakpoints, actions and debugger options are preserved.
+The result must be a callable, which is invoked with the function object as the only argument.
+While a single pattern enclosed in square brackets (e.g.
+imul (self, other) object.
+A class object can be called (see above) to yield a class instance (see below).
+The returned tuple may be empty: in these cases, the original base is ignored.
+The following code: with EXPRESSION as TARGET: SUITE is semantically equivalent to: manager (EXPRESSION) enter manager.
+The for-loop makes assignments to the variables in the target list.
+In a given pattern, a given name can only be bound once.
+The alternate form is defined differently for different types.
+pow (self, other , modulo ) object.
+Mapping Patterns ---------------- A mapping pattern contains one or more key-value patterns.
+If all keyword patterns succeed, the class pattern succeeds.
+) Called to create a new instance of class cls .
+except Exception as exc: ...
+subclasscheck (self, subclass) Return true if subclass should be considered a (direct or indirect) subclass of class .
+If any of those methods are defined for an object, it is said to be a descriptor.
+See section Naming and binding for details.
+q(uit) Quit from the debugger.
+This method modifies the sequence in place for economy of space when sorting a large sequence.
+See the Format examples section for some examples.
+In the latter case, sequence repetition is performed; a negative repetition factor yields an empty sequence.
+Otherwise, the exception will be processed normally upon exit from this method.
+Converts the integer to the corresponding unicode character before printing.
+Guards are allowed to have side effects as they are expressions.
+The namespace for a module is automatically created the first time a module is imported.
+The presence of annotations does not change the semantics of a function.
+Optional arguments start and end are interpreted as in slice notation.
+Anything that is not contained in braces is considered literal text, which is copied unchanged to the output.
+The syntax is similar to the construction of a dictionary.
+imatmul (self, other) object.
+These annotations can be any valid Python expression.
+name ' def setattr (self, attr, value): print(f'Setting attr ...') super().
+The following list describes the comparison behavior of the most important built-in types.
+release buffer (self, buffer) Called when a buffer is no longer needed.
+The program being executed is aborted.
+This repeats for each item provided by the iterator.
+Must return an integer.
+This allows individual instances to acquire behaviors that differ from other instances of the same class.
+This indicates to static type checkers that the function is generic.
+Equality comparison of the keys and values enforces reflexivity.
+rshift (self, other) object.
+The result is then bound to the class name.
+The subsequent steps depend on whether the sequence pattern is fixed or variable-length.
+The conversion of a slice item that is an expression is that expression.
+Must return an integer.
+These are known as soft keywords .
+Names are resolved in the top-level namespace by searching the global namespace, i.e.
+Underscores are ignored for determining the numeric value of the literal.
+The namespace for a module is automatically created the first time a module is imported.
+A common cause of reference cycles is when an exception has been caught in a local variable.
+and (self, other) object.
+A breakpoint becomes active when the ignore count is zero.
+Descriptors can be used to create instance variables with different implementation details.
+Support slicing and negative indices.
+except TypeError as e: ...
+Capture patterns always succeed.
+Most other built-in types have no comparison methods implemented, so they inherit the default comparison behavior.
+If an exception occurs in any of the clauses and is not handled, the exception is temporarily saved.
+The returned value is bound to the function name instead of the function object.
+rfloordiv (self, other) object.
+by appending an item to a list), the default parameter value is in effect modified.
+These specify a non-default format for the replacement value.
+The prerequisites for this are further discussed below.
+Identifiers are unlimited in length.
+The runtime ensures multiple threads using the same interpreter will safely share it between them.
+These names are defined by the interpreter and its implementation (including the standard library).
+The format spec argument is a string that contains a description of the formatting options desired.
+Most built-in types support a common formatting mini-language, which is described in the next section.
+There are really two flavors of function objects: built-in functions and user-defined functions.
+exit (self, exc type, exc value, traceback) Exit the runtime context related to this object.
+rsub (self, other) object.
+This contrasts with regular functions defined within classes, which cannot access names defined in the class scope.
+While a single pattern enclosed in square brackets (e.g.
+Possible binding of matched values to a name.
+Mapping Patterns A mapping pattern contains one or more key-value patterns.
+The semantics for a slicing are as follows.
+Tuples The items of a tuple are arbitrary Python objects.
+sequence.reverse() Reverse the items of sequence in place.
+Items views also have set-like operations since the (key, value) pairs are unique and the keys are hashable.
+def missing (self, key): ...
+If a name is bound in more than one nonlocal scope, the nearest binding is used.
+The global statement must precede all uses of the listed names.
+The pattern (which may contain subpatterns) is matched against the subject value.
+It is also commonly overridden in custom metaclasses in order to customize class creation.
+The final items of the iterable are assigned to the targets after the starred target.
+Negative index support is also optional.
+The global statement must precede all uses of the listed names.
+If command is omitted, the current alias for name is shown.
+spec .name ('typing', 'typing') typing.
+In the future, a check may be added to prevent this.
+See the FAQ entry on UnboundLocalError for examples.
+This is an intentional decision made to allow different implementations to add optimizations.
+Value Patterns -------------- A value pattern represents a named value in Python.
+The subscription of a generic class will generally return a GenericAlias object.
+Note: Slicing is done exclusively with the following three methods.
+f-strings are not supported.
+At most one star subpattern may be in a sequence pattern.
+slots are implemented at the class level by creating descriptors for each variable name.
+In CPython, the value was evaluated before the key.
+Each mapping item is added to the new dictionary.
+However, the slots attribute will be an empty iterator.
+The readrc argument defaults to true and controls whether Pdb will load .pdbrc files from the filesystem.
+(I.e., guard evaluation must happen in order.) Guard evaluation must stop once a case block is selected.
+Additional sequence types tailored for processing of binary data and text strings are described in dedicated sections.
+The bounds should evaluate to integers.
+In this case all name bindings are guaranteed to have happened.
+h(elp) command Without argument, print the list of available commands.
+This can lead to errors when a name is used within a block before it is bound.
+floordiv (self, other) object.
+Numeric objects are immutable; once created their value never changes.
+itruediv (self, other) object.
+In both cases, also stop when the current frame returns.
+Free variables used in the nested function can access the local variables of the function containing the def.
+All data in a Python program is represented by objects or by relations between objects.
+Otherwise, if none of the subpatterns succeed, the OR pattern fails.
+Later values replace values already set by earlier dict items and earlier dictionary unpackings.
+It should yield a mutable sequence object (such as a list).
+imul (self, other) object.
+A case block is considered irrefutable if it has no guard and its pattern is irrefutable.
+When used as an expression, a slice is a sequence of the same type.
+Exceptions are identified by class instances.
+When an exception handler is entered, the stack trace is made available to the program.
+Generic classes --------------- Generic classes are declared as follows: class Bag T : ...
+def add(self, arg: T) - None: ...
+This is generally not what was intended.
+This is the default type for strings and may be omitted.
+reversed(dictview) Return a reverse iterator over the keys, values or items of the dictionary.
+This is also called a finalizer or (improperly) a destructor.
+With a space separated list of breakpoint numbers, clear those breakpoints.
+With a command as argument, print help about that command.
+ne (self, other) object.
+value Traceback (most recent call last): ...
+The match statement is used for pattern matching.
+If the names are not found there, the builtins namespace is searched next.
+The remaining arguments are those passed to the object constructor expression (the call to the class).
+Instead, they are only evaluated when doing so is necessary to resolve an attribute access.
+If the frame refers to an optimized scope , this may return a write-through proxy object.
+except BlockingIOError as e: ...
+errors controls how encoding errors are handled.
+A pattern is considered irrefutable if we can prove from its syntax alone that it will always succeed.
+def missing (self, key): ...
+Attribute lookup speed can be significantly improved as well.
+setattr (self, name, value) Called when an attribute assignment is attempted.
+For more information, refer to the typing documentation on annotating tuples.
+Accordingly, instances cannot override the behavior of a property.
+See The standard type hierarchy for more information.
+The chars argument is a string specifying the set of characters to be removed.
+This indicates to static type checkers that the class is generic.
+except BlockingIOError as e: ...
+The length of the tuple is the number of expressions in the list.
+Matching stops as soon as a subpattern fails.
+Emulating numeric types The following methods can be defined to emulate numeric objects.
+Irrefutable Case Blocks An irrefutable case block is a match-all case block.
+If the primary is a mutable sequence object (such as a list), the subscript must yield an integer.
+radd (self, other) object.
+First, a list of unfilled slots is created for the formal parameters.
+The bounds, constraints, and default values for type parameters (lazily evaluated).
+Arguments to commands must be separated by whitespace (spaces or tabs).
+The expressions are evaluated from left to right.
+The return value must be a str object.
+If all subpatterns succeed in matching their corresponding item, the sequence pattern succeeds.
+new (cls , ...
+Free variables are not resolved in the nearest enclosing namespace, but in the global namespace.
+The return value must be a string object.
+A pattern is considered irrefutable if we can prove from its syntax alone that it will always succeed.
+xor (self, other) object.
+This method maintains economy of space when reversing a large sequence.
+del (self) Called when the instance is about to be destroyed.
+Python lacks declarations and allows name binding operations to occur anywhere within a code block.
+This means that they are not evaluated when the type alias or type variable is created.
+Should return a value of the appropriate type.
+Their definitions may change with future versions of the interpreter, but they are mentioned here for completeness.
+ilshift (self, other) object.
+This uses lambda expressions, described in section Lambdas.
+The numeric arguments are first converted to a common type, and the result is of that type.
+Optional arguments start and end are interpreted as in slice notation.
+The value for the built-in variable is determined when the interpreter starts.
+In a given pattern, a given name can only be bound once.
+Do not rely on bindings being made for a failed match.
+There are currently two intrinsic set types: Sets These represent a mutable set.
+Some objects contain references to other objects; these are called containers .
+Triple-quoted strings are supported.
+After post- mortem debugging (or after normal exit of the program), pdb will restart the program.
+The syntax is similar to the construction of a dictionary.
+If not specified, then the field width will be determined by the content.
+type params The type parameters of generic classes, functions, and type aliases.
+Dictionaries and dictionary views are reversible.
+rxor (self, other) object.
+If found, it is called with the attribute name and the result is returned.
+If not, insert key with a value of default and return default .
+subclasses () Each class keeps a list of weak references to its immediate subclasses.
+The outcomes are: A match success or failure (also termed a pattern success or failure).
+They are expected to be With Statement Context Managers.
+class getitem (x) elif isclass(obj) and hasattr(obj, ' class getitem '): return obj.
+The Ellipsis Object This object is commonly used to indicate that something is omitted.
+Below, the semantics of generic objects are described with more precision.
+call (self , args...
+See also the Format specification mini-language section.
+Presence of this method indicates that the numeric object is an integer type.
+If duplicate keys are detected in the mapping pattern, the pattern is considered invalid.
+See Function definitions for more information.
+The instance can be received by the handler and can carry additional information about the exceptional condition.
+More will likely be defined in future versions of Python.
+rlshift (self, other) object.
+The skip argument, if given, must be an iterable of glob-style module name patterns.
+Some identifiers are only reserved under specific contexts.
+Capture Patterns A capture pattern binds the subject value to a name.
+The target is only evaluated once.
+del (self) Called when the instance is about to be destroyed.
+Emulating callable objects object.
+It is also commonly overridden in custom metaclasses in order to customize class creation.
+enable bpnumber bpnumber ...
+Concatenating immutable sequences always results in a new object.
+Attribute lookup speed can be significantly improved as well.
+divmod (self, other) object.
+Any ordered comparison of a number to a not-a-number value is false.
+name is the attribute name, value is the value to be assigned to it.
+enter (self) Enter the runtime context related to this object.
+Exceptions are identified by class instances.
+String Methods Strings implement all of the common sequence operations, along with the additional methods described below.
+def getattribute ( args): ...
+Module dictionaries ------------------- Module objects also have the following special read-only attribute: module.
+print(f'caught type(e) with nested e.exceptions ') ...
+If a name is annotated in a function scope, then this name is local for that scope.
+Annotation scopes are used in the following contexts: Type parameter lists for generic type aliases.
+Guards are allowed to have side effects as they are expressions.
+getitem (obj, x) Else, if obj is a class and defines class getitem , call obj.
+Note that updating a key does not affect the order.
+pdb.set trace( , header None) Enter the debugger at the calling stack frame.
+The specific rules for success or failure are described below.
+The runtime may grow to include multiple interpreters, and each interpreter may grow to include multiple thread states.
+bytes (self) Called by bytes to compute a byte-string representation of an object.
+For sorting examples and a brief sorting tutorial, see Sorting Techniques.
+le (self, other) object.
+ipow (self, other , modulo ) object.
+The arguments must either both be numbers or both be sequences of the same type.
+Missing or out-of-bounds indices are handled in a manner consistent with regular slices.
+codeobject.replace( kwargs) Return a copy of the code object with new values for the specified fields.
+When the attribute name is not found there, the attribute search continues in the base classes.
+As in integer literals, underscores are supported for digit grouping.
+Interaction with dynamic features --------------------------------- Name resolution of free variables occurs at runtime, not at compile time.
+tbreak ( filename: lineno function) , condition Temporary breakpoint, which is removed automatically when it is first hit.
+name ' def setattr (self, attr, value): print(f'Setting attr ...') super().
+Not inherited by subclasses.
+Numeric literals There are three types of numeric literals: integers, floating-point numbers, and imaginary numbers.
+This form may only be used at the module level.
+The comparison operators on strings compare at the level of Unicode code points.
+For sequence types, the accepted keys should be integers.
+Example: class A: pass class B(A): pass A.
+Casefolded strings may be used for caseless matching.
+Regular attribute dot-notation is used to get and set such attributes.
+Module attributes can be assigned to.
+They compare lexicographically using the numeric values of their elements.
+With a function argument, set a break at the first executable statement within that function.
+Sequence Patterns A sequence pattern contains several subpatterns to be matched against sequence elements.
+Names may be resolved in the local and global namespaces of the caller.
+In a bytes literal, hexadecimal and octal escapes denote the byte with the given value.
+A class definition is an executable statement that may use and define names.
+case : Pattern not attempted ...
+Its truth value is false.
+aiter () running True while running: try: TARGET await iter.
+The following code: async with EXPRESSION as TARGET: SUITE is semantically equivalent to: manager (EXPRESSION) aenter manager.
+Finally, the type determines how the data should be presented.
+Free variables used in the nested function can access the local variables of the function containing the def.
+The arguments are those passed to the class constructor expression.
+def str (self): ...
+If all keyword patterns succeed, the class pattern succeeds.
+Previously the attribute was optional.
+If the pattern succeeds, the corresponding guard (if present) is evaluated.
+For mappings, it should iterate over the keys of the container.
+comprised of all its data attributes.
+Default parameter values are evaluated from left to right when the function definition is executed.
+However, modifications to any referenced mutable objects will be reflected in the original namespaces as usual.
+Optional arguments start and end are interpreted as in slice notation.
+A single expression after the colon indicates a bound (e.g.
+The runtime ensures all that state stays consistent over its lifetime, particularly when used with multiple host threads.
+From the point of view of Python, a program always starts with exactly one thread.
+There are no special operations on types.
+bound Traceback (most recent call last): ...
+class C(object, metaclass Meta): ...
+The function definition does not execute the function body; this gets executed only when the function is called.
+mul (self, other) object.
+Set types These represent unordered, finite sets of unique, immutable objects.
+module The name of the module in which a class or function was defined.
+Generic functions ----------------- Generic functions are declared as follows: def func T (arg: T): ...
+A counter-intuitive implication is that not-a-number values are not equal to themselves.
+This method should return a new iterator object that can iterate over all the objects in the container.
+radd (self, other) object.
+name is the attribute name, value is the value to be assigned to it.
+Every object has an identity, a type and a value.
+Create a shallow copy of sequence .
+See Invoking Descriptors for more details.
+Annotations are never evaluated and stored in function scopes.
+If a name is bound at the module level, it is a global variable.
+len(d) Return the number of items in the dictionary d .
+The numeric arguments are first converted to a common type.
+If all subpatterns succeed in matching their corresponding item, the sequence pattern succeeds.
+Note that these descriptions are purely for illustration purposes and may not reflect the underlying implementation.
+A match statement may have at most one irrefutable case block, and it must be last.
+However, that scenario is quite atypical.
+If the target is a slicing: The primary expression in the reference is evaluated.
+cls is then the new subclass.
+matmul (self, other) object.
+setattr (attr, value) sys.modules name .
+) Called to create a new instance of class cls .
+The value of type aliases (lazily evaluated).
+function can be any expression that evaluates to a function in the current namespace.
+truediv (self, other) object.
+rshift (self, other) object.
+The value may be approximated in the case of floating-point and imaginary (complex) literals.
+Frame objects ------------- Frame objects represent execution frames.
+ixor (self, other) object.
+Semantically, this represents a single type to a type checker.
+The replacement fields within the format spec are substituted before the format spec string is interpreted.
+itruediv (self, other) object.
+eq (self, other) object.
+The prerequisites for this are further discussed below.
+Typical usage to execute a statement under control of the debugger is: import pdb def f(x): ...
+Note: Slicing is done exclusively with the following three methods.
+It allows encapsulated code to rebind such nonlocal identifiers.
+See Generic functions for more.
+Names are introduced by name binding operations.
+contains (self, item) Called to implement membership test operators.
+A motivation for this default behavior is the desire that all objects should be reflexive (i.e.
+Current system names are discussed in the Special method names section and elsewhere.
+If only one namespace is specified, it is used for both.
+ipow (self, other , modulo ) object.
+Raw strings and byte strings are supported.
+Read more about that in the next section.
+Check their documentation for more info.
+See Invoking Descriptors for more details.
+For more information on context managers, see Context Manager Types.
+They define order comparison operators to mean subset and superset tests.
+r(eturn) Continue execution until the current function returns.
+Otherwise, they are evaluated when the function definition is executed.
+The action of a slots declaration is not limited to the class where it is defined.
+The global namespace is searched first.
+clear() Remove all items from the dictionary.
+The class name is bound to this class object in the original local namespace.
+truediv (self, other) object.
+Type parameter lists for generic classes.
+See Format specification mini-language for a description of the standard formatting syntax.
+As in Standard C, up to three octal digits are accepted.
+Wildcard Patterns ----------------- A wildcard pattern always succeeds (matches anything) and binds no name.
+See escape sequences below for examples.
+Without expression , clear all display expressions for the current frame.
+Names may be resolved in the local and global namespaces of the caller.
+Custom classes Custom class types are typically created by class definitions (see section Class definitions).
+Disable the breakpoints given as a space separated list of breakpoint numbers.
+Note: Users should generally never rely on a pattern being evaluated.
+sequence.reverse() Reverse the items of sequence in place.
+Virtual subclassing is not considered.
+Read more about that in the next section.
+Each formattable type may define how the format specification is to be interpreted.
+If this raises an exception, the exception bubbles up.
+ixor (self, other) object.
+Unlike normal assignments, augmented assignments evaluate the left- hand side before evaluating the right-hand side.
+Its truth value is true.
+The new format syntax also supports new and different options, shown in the following examples.
+Reserved classes of identifiers Certain classes of identifiers (besides keywords) have special meanings.
+They can be used to group digits for enhanced readability.
+Custom rich comparison methods may return non-boolean values.
+Otherwise, the list of filled slots is used as the argument list for the call.
+rand (self, other) object.
+If there are no further case blocks, the match statement is completed.
+This is an intentional decision made to allow different implementations to add optimizations.
+The presence of annotations does not change the semantics of a function.
+When specifying what module to import you do not have to specify the absolute name of the module.
+The bounds, constraints, and default values for type parameters (lazily evaluated).
+Resolution of names A scope defines the visibility of a name within a block.
+pow (self, other , modulo ) object.
+getattribute (self, name) Called unconditionally to implement attribute accesses for instances of the class.
+Most commands can be abbreviated to one or two letters as indicated; e.g.
+In the former case, the numbers are converted to a common type and then multiplied together.
+Names containing non-ASCII characters must be in the normalization form NFKC.
+Free variables are not resolved in the nearest enclosing namespace, but in the global namespace.
+Note that it is actually the comma which makes a tuple, not the parentheses.
+The instance can be received by the handler and can carry additional information about the exceptional condition.
+ll longlist List all source code for the current function or frame.
+The values of other take priority when d and other share keys.
+pdb.runcall(function, args, kwds) Call the function (a function or method object, not a string) with the given arguments.
+a class object: A new instance of that class is returned.
+Aliases may be nested and can contain anything that can be legally typed at the pdb prompt.
+For sequence types, the accepted keys should be integers.
+The runtime is responsible for managing these global resources safely.
+Sequences These represent finite ordered sets indexed by non-negative numbers.
+Should return a value of the appropriate type.
+As with a script, the debugger will pause execution just before the first line of the module.
+Subscriptions The subscription of an instance of a container class will generally select an element from the container.
+Digits include decimal characters and digits that need special handling, such as the compatibility superscript digits.
+This option is only valid for floating-point presentation types.
+enter (self) Enter the runtime context related to this object.
+The arg name can be followed by any number of index or attribute expressions.
+It supports no special operations.
+The type and value produced is determined by the object.
+Depending on implementation, the interpreter may cache values or use other optimizations which skip repeated evaluations.
+If defined as a normal instance method, this method is implicitly converted to a class method.
+Wildcard Patterns A wildcard pattern always succeeds (matches anything) and binds no name.
+Functions Function objects are created by function definitions.
+store the value in the instance dictionary).
+bound Traceback (most recent call last): ...
+set name (self, owner, name) Automatically called at the time the owning class owner is created.
+This method is purely an optimization and is never required for correctness.
+If this fails, the class pattern fails; if this succeeds, the match proceeds to the next keyword.
+An OR pattern matches each of its subpatterns in turn to the subject value, until one succeeds.
+In particular, tuples and lists are compared lexicographically by comparing corresponding elements.
+Some sequences, including built-in sequences, interpret negative subscripts by adding the sequence length.
+init (self , ...
+When a name is used in a code block, it is resolved using the nearest enclosing scope.
+If no arguments are given, all aliases are listed.
+Function attributes on built-in functions may be supported in the future.
+A non-empty format specification typically modifies the result.
+Emulating numeric types The following methods can be defined to emulate numeric objects.
+Note that these methods are looked up on the type (metaclass) of a class.
+Zero and negative values of n clear the sequence.
+rxor (self, other) object.
+Operators in the same box have the same precedence.
+None This type has a single value.
+This length may be cached by the interpreter in a similar manner as value patterns.
+If an exception occurs in any of the clauses and is not handled, the exception is temporarily saved.
+spec .name 'spelling' typing.
+Accordingly, instances can redefine and override methods.
+These names are defined by the interpreter and its implementation (including the standard library).
+Duplicate keys in mapping patterns are disallowed.
+Leading zeros, possibly excepting a single zero before a decimal point, are not shown.
+If given, header is printed to the console just before debugging begins.
+If i is greater than or equal to j , the slice is empty.
+The i-th tuple corresponds to the position of the source code that compiled to the i-th code unit.
+There is a single object with this value.
+Otherwise, the positional argument must be an iterable object.
+exceptions excnumber List or jump between chained exceptions.
+By default, the last item in sequence is removed and returned.
+There is a single object with this value.
+By default, the last item in sequence is removed and returned.
+rpow (self, other , modulo ) object.
+Note that leading zeros in a non-zero decimal number are not allowed.
+dict The namespace supporting arbitrary function attributes.
+To accomplish this, the bounds or constraints are evaluated in a separate annotation scope.
+async def amax T (args: list T ) - T: ...
+How this value is computed depends on the type of the callable object.
+The commands themselves appear on the following lines.
+init subclass (cls) This method is called whenever the containing class is subclassed.
+This is currently undocumented but easily understood by reading the source.
+When a comprehension is supplied, the list is constructed from the elements resulting from the comprehension.
+Tuples of two or more items are formed by comma-separated lists of expressions.
+new (cls , ...
+Deletion of a target list recursively deletes each target, from left to right.
+There is currently only one standard mapping type, the dictionary .
+Furthermore, they do not cover all valid forms.
+qualname The qualified name of the class, function, method, descriptor, or generator instance.
+In the former case, the numbers are converted to a common type and then added together.
+When invoked as a module, pdb will automatically enter post-mortem debugging if the program being debugged exits abnormally.
+See also the Coroutine Objects section.
+However, the slots attribute will be an empty iterator.
+This method maintains economy of space when reversing a large sequence.
+iadd (self, other) object.
+The formal syntax makes no special provision for negative indices in sequences .
+Any Unicode character can be encoded this way.
+An iterator is created for that iterable.
+The same caveats apply as for floating-point numbers.
+ifloordiv (self, other) object.
+The exact behavior is dependent on implementation and may vary.
+The syntax is similar to the unpacking of a list or tuple.
+Previously, a SIGINT handler was never set by Pdb.
+Unlike normal assignments, augmented assignments evaluate the left- hand side before evaluating the right-hand side.
+Should return an estimated length for the object (which may be greater or less than the actual length).
+In this case annotations may be evaluated in a different order than they appear in the source code.
+See Implementing the arithmetic operations for more details.
+whatis expression Print the type of expression .
+With optional start , test beginning at that position.
+gt (self, other) object.
+The chars argument is not a prefix or suffix; rather, all combinations of its values are stripped.
+str.splitlines(keepends False) Return a list of the lines in the string, breaking at line boundaries.
+If only one namespace is specified, it is used for both.
+Extension modules (written in C, Java, or other languages, depending on the implementation) can define additional types.
+See Code Objects Bit Flags for details on the semantics of each flags that might be present.
+It continues with the next cycle of the nearest enclosing loop.
+Mutable Sequence Types The operations in the following table are defined on mutable sequence types.
+Sequences compare lexicographically using comparison of corresponding elements.
+Each interpreter completely encapsulates all of the non-process- global, non-thread-specific state needed for the Python runtime to work.
+As the body of a function instead of a pass statement.
+gt (self, other) object.
+getitem (obj, x) if hasattr(class of obj, ' getitem '): return class of obj.
+The view will be iterated in reverse order of the insertion.
+See class getitem versus getitem for more details.
+If the names are not found there, the builtins namespace is searched next.
+prefix can also be a tuple of prefixes to look for.
+See Generic functions for more.
+Import-related attributes on module objects ------------------------------------------- Module objects have the following attributes that relate to the import system.
+This indicates to static type checkers that the function is generic.
+Names are introduced by name binding operations.
+It can have thread states for as many host threads as it needs.
+c(ont(inue)) Continue execution, only stop when a breakpoint is encountered.
+l(ist) first , last List source code for the current file.
+This is called instead of the normal mechanism (i.e.
+Preparing the class namespace ----------------------------- Once the appropriate metaclass has been identified, then the class namespace is prepared.
+With optional start , test string beginning at that position.
+The conversion field causes a type coercion before formatting.
+retval Print the return value for the last return of the current function.
+While buffer types are usually implemented in C, it is also possible to implement the protocol in Python.
+This means that characters like digraphs will only have their first letter capitalized, instead of the full character.
+There is a single object with this value.
+Mappings are mutable objects.
+Comparison of sets enforces reflexivity of its elements.
+suffix can also be a tuple of suffixes to look for.
+So: def f(a, b): ...
+Trailing zeros, possibly excepting a single zero after a decimal point, are not shown.
+Note that items in the sequence s are not copied; they are referenced multiple times.
+A sign is shown only when the number is negative.
+Capture Patterns ---------------- A capture pattern binds the subject value to a name.
+The chars argument is a string specifying the set of characters to be removed.
+new (cls , ...
+The standard type hierarchy Below is a list of the types that are built into Python.
+The primary must evaluate to an object that supports subscription.
+The following code: with EXPRESSION as TARGET: SUITE is semantically equivalent to: manager (EXPRESSION) enter manager.
+To avoid this, copy the dictionary or keep the module around while using its dictionary directly.
+The leading non-star subpatterns are matched to their corresponding items as for fixed-length sequences.
+spec .name ('typing', 'spelling') typing.
+The remaining arguments are those passed to the object constructor expression (the call to the class).
+This rule is subtle.
+In contrast, non-data descriptors can be overridden by instances.
+Instead, they are only evaluated when doing so is necessary to resolve an attribute access.
+class Bag T : def iter (self) - Iterator T : ...
+For other presentation types, this option is not supported.
+This method returns a list of all those references still alive.
+Resolving MRO entries --------------------- object.
+The numeric arguments are first converted to a common type.
+lshift (self, other) object.
+Previously, the exception was re-raised with the traceback it had when it was caught.
+Otherwise, if none of the subpatterns succeed, the OR pattern fails.
+See also: The linspace recipe shows how to implement a lazy version of range suitable for floating-point applications.
+Decorator expressions are evaluated when the function is defined, in the scope that contains the function definition.
+for base in 'dXob': ...
+subclasses () class 'B' Class instances A class instance is created by calling a class object (see above).
+The specific rules for success or failure are described below.
+ifloordiv (self, other) object.
+Unlike in Standard C, exactly two hex digits are required.
+rmatmul (self, other) object.
+sequence.index(value , start , stop ) Return the index of the first occurrence of value in sequence .
+reversed(d) Return a reverse iterator over the keys of the dictionary.
+f-strings are not supported.
+The keyword is looked up as an attribute on the subject.
+Resolution of names ------------------- A scope defines the visibility of a name within a block.
+return 'Point( self.x , self.y )'.format(self self) ...
+Caution: Not all sequence types support passing the start and stop arguments.
+See also: The class specifications.
+w(here) Print a stack trace, with the most recent frame at the bottom.
+In this case annotations may be evaluated in a different order than they appear in the source code.
+If a local variable is defined in a block, its scope includes that block.
+Even code is represented by objects.
+Duplicate keys in mapping patterns are disallowed.
+Should return true if item is in self , false otherwise.
+Debugger commands The commands recognized by the debugger are listed below.
+Conversely, do not rely on variables remaining unchanged after a failed match.
+The type parameters are accessible within the scope of the generic object, but not elsewhere.
+iterable may be either a sequence, a container that supports iteration, or an iterator object.
+setattr (attr, value) sys.modules name .
+If duplicate keys are detected in the mapping pattern, the pattern is considered invalid.
+Note: During failed pattern matches, some subpatterns may succeed.
+See Error Handlers for details.
+bytes (self) Called by bytes to compute a byte-string representation of an object.
+The suite is executed.
+The star subpattern may occur in any position.
+See Special method lookup.
+The allowed range of floating-point literals is implementation-dependent.
+Type parameter lists for generic functions.
+Annotation scopes are used in the following contexts: Type parameter lists for generic type aliases.
+This requirement is relaxed in the interactive prompt ( REPL ).
+Class creation can be customized heavily using metaclasses.
+A case block is considered irrefutable if it has no guard and its pattern is irrefutable.
+Conversely, do not rely on variables remaining unchanged after a failed match.
+This contrasts with regular functions defined within classes, which cannot access names defined in the class scope.
+Nonprintable characters are those in group Separator or Other (Z or C), except the ASCII space.
+The returned value is bound to the function name instead of the function object.
+Three dots is up two levels, etc.
+package The package a module belongs to.
+Line breaks are not included in the resulting list unless keepends is given and true.
+See the documentation of view objects.
+Irrefutable Case Blocks ----------------------- An irrefutable case block is a match-all case block.
+Note: Exception messages are not part of the Python API.
+Semantically, this stands for a tuple of any number of types.
+print(f'caught type(e) with nested e.exceptions ') ...
+imod (self, other) object.
+call (self , args...
+Slicings A slicing selects a range of items in a sequence object (e.g., a string, tuple or list).
+The OR pattern is then considered successful.
+Note that internal pdb commands can be overridden by aliases.
+Type parameter lists for generic functions.
+This can lead to errors when a name is used within a block before it is bound.
+Free variables are not resolved in the nearest enclosing namespace, but in the global namespace.
+Negative index support is also optional.
+A class definition is an executable statement that may use and define names.
+spec .name ('keyboard smashing', 'spelling') module.
+A format spec field can also include nested replacement fields within it.
+Otherwise, the exception will be processed normally upon exit from this method.
+getattribute ( args) ...
+To this end, the default value is evaluated in a separate annotation scope.
+The default Python prompt of the interactive shell when partial input is incomplete.
+Otherwise, it has no additional syntax.
+rmod (self, other) object.
+You can use breakpoint commands to start your program up again.
+A match statement may have at most one irrefutable case block, and it must be last.
+This method is purely an optimization and is never required for correctness.
+Note that these descriptions are purely for illustration purposes and may not reflect the underlying implementation.
+Descriptors can be used to create instance variables with different implementation details.
+Furthermore, they do not cover all valid forms.
+A motivation for this default behavior is the lack of a similar invariant as for equality.
+matmul (self, other) object.
+The outcomes are: A match success or failure (also termed a pattern success or failure).
+See section Identifiers (Names).
+ilshift (self, other) object.
+For example: import sys from types import ModuleType class VerboseModule(ModuleType): def repr (self): return f'Verbose self.
+Each item in the iterable must itself be an iterable with exactly two elements.
+The debugger supports aliases.
+The leading non-star subpatterns are matched to their corresponding items as for fixed-length sequences.
+The debugger prompt appears as soon as the function is entered.
+Decorator expressions are evaluated when the function is defined, in the scope that contains the function definition.
+That lets them bypass equality tests for identical objects to improve performance and to maintain their internal invariants.
+Remove all items from sequence .
+Special attributes ------------------ object.
+If maxsplit is given, at most maxsplit splits are done, the rightmost ones.
+More precisely, private names are transformed to a longer form before code is generated for them.
+Group Patterns A group pattern allows users to add parentheses around patterns to emphasize the intended grouping.
+The following are blocks: a module, a function body, and a class definition.
+See Generic classes for more.
+Other implementations act differently and CPython may change.
+A key need not be a Python identifier (e.g.
+This way, it is possible to write classes which change the behavior of subclasses.
+Accordingly, instances can redefine and override methods.
+setattr (self, name, value) Called when an attribute assignment is attempted.
+Semantically, this stands for the parameters of a callable.
+If the subject expression contains a comma, a tuple is constructed using the standard rules.
+The object has been assigned to name in that class: class A: x C() Automatically calls: x.
+If the target is an attribute reference: The primary expression in the reference is evaluated.
+Keys added after deletion are inserted at the end.
+Class instances can pretend to be numbers, sequences, or mappings if they have methods with certain special names.
+If the subject expression contains a comma, a tuple is constructed using the standard rules.
+Capture patterns always succeed.
+Lists implement all of the common and mutable sequence operations.
+Within the limits of the types involved, they compare mathematically (algorithmically) correct without loss of precision.
+round (self , ndigits ) object.
+name The name used to uniquely identify the module in the import system.
+If count is given, only the first count occurrences are replaced.
+Tuples are generic over the types of their contents.
+lt (self, other) object.
+def len (self): ...
+Python does not enforce these consistency rules.
+In this case, the cycle will be later detected and deleted by the cyclic garbage collector .
+Dictionaries preserve insertion order.
+A block is a piece of Python program text that is executed as a unit.
+This may be desirable for breakpoints that are to print a specific message and then continue.
+See Special method lookup.
+except TypeError as e: ...
+As a whole, the Python runtime consists of the global runtime state, interpreters, and thread states.
+str.swapcase() Return a copy of the string with uppercase characters converted to lowercase and vice versa.
+A Python runtime might assign specific responsibilities to the main thread, such as handling signals.
+Mappings These represent finite sets of objects indexed by arbitrary index sets.
+If this fails, the class pattern fails; if this succeeds, the match proceeds to the next keyword.
+The return value must be a string object.
+Note: During failed pattern matches, some subpatterns may succeed.
+This method splits on the following line boundaries.
+rdivmod (self, other) object.
+Previously, some expressions (like un-parenthesized tuple expressions) caused a syntax error.
+module The name of the module in which the class was defined.
+However, the program may grow to run in multiple simultaneous threads.
+rmatmul (self, other) object.
+Unlike processes, threads in a process are not isolated and independent from one another.
+Customizing module attribute access ----------------------------------- module.
+name The name of the class, function, method, descriptor, or generator instance.
+See section Naming and binding for details.
+The number and type of the arguments are determined by the C function.
+Note: Exception messages are not part of the Python API.
+Zero and negative values of n clear the sequence.
+In addition, the attribute may not exist for some classes.
+Alternatively, a workaround for apostrophes can be constructed using regular expressions: import re def titlecase(s): ...
+In contrast, non-data descriptors can be overridden by instances.
+lshift (self, other) object.
+The return value must be a str object.
+In this case all name bindings are guaranteed to have happened.
+In particular, the boundaries are a superset of universal newlines .
+The global namespace is searched first.
+Code objects ------------ Code objects represent byte-compiled executable Python code, or bytecode .
+Execution model Structure of a program A Python program is constructed from code blocks.
+For instance bindings, the precedence of descriptor invocation depends on which descriptor methods are defined.
+This cache is strictly tied to a given execution of a given match statement.
+This cache is strictly tied to a given execution of a given match statement.
+With optional end , stop comparing string at that position.
+This form may only be used at the module level.
+This is called object resurrection .
+Assignment of an object to a single target is recursively defined as follows.
+An OR pattern matches each of its subpatterns in turn to the subject value, until one succeeds.
+This repeats for each item provided by the iterator.
+Function and class definitions are also syntactically compound statements.
+The global runtime, at the conceptual level, is just a set of interpreters.
+With lineno , continue execution until a line with a number greater or equal to lineno is reached.
+This table lists the sequence operations sorted in ascending priority.
+This is typically used for debugging, so it is important that the representation is information-rich and unambiguous.
+Its operand must be a mapping .
+Previously, it was read with the system locale encoding.
+Class Patterns -------------- A class pattern represents a class and its positional and keyword arguments (if any).
+Names are resolved in the top-level namespace by searching the global namespace, i.e.
+rdivmod (self, other) object.
+file.close() Flush any buffers and close the underlying file.
+Such a command is then hidden until the alias is removed.
+func .whoami 'my name is method' c.method.whoami 'my name is method' See Instance methods for more information.
+The chars argument is a string specifying the set of characters to be removed.
+case : Pattern not attempted ...
+disable bpnumber bpnumber ...
+Frozen sets These represent an immutable set.
+See section Identifiers (Names).
+One leading dot means the current package where the module making the import exists.
+If keyword arguments are present, they are first converted to positional arguments, as follows.
+init (self , ...
+For details, see the source code of the interpreter.
+The result must be a callable, which is invoked with the function object as the only argument.
+The syntax for string formatting is described in the Python Library Reference, section printf-style String Formatting.
+set name (A, 'x') Manually invoke the hook See Creating the class object for more details.
+Each clause header begins with a uniquely identifying keyword and ends with a colon.
+Accordingly, instances cannot override the behavior of a property.
+See the documentation of view objects.
+This object is then asked to produce the attribute whose name is the identifier.
+Assignment is defined recursively depending on the form of the target (list).
+commands bpnumber Specify a list of commands for breakpoint number bpnumber .
+The representations of infinity and NaN are uppercased, too.
+This renders the meaning of the program undefined.
+The alternative to the required discipline generally means dealing with non-deterministic bugs and data corruption.
+Internal types A few types used internally by the interpreter are exposed to the user.
+They may occur in traceback objects, and are also passed to registered trace functions.
+value Traceback (most recent call last): ...
+This merged exception group propagates on: try: ...
+Pairs are returned in LIFO (last-in, first-out) order.
+def getattribute ( args): ...
+This renders the meaning of the program undefined.
+slots declared in parents are available in child classes.
+The value of type aliases (lazily evaluated).
+The syntax is similar to the unpacking of a list or tuple.
+Bytes A bytes object is an immutable array.
+Default parameter values are evaluated from left to right when the function definition is executed.
+Next, the subscript expression is evaluated.
+reverse is a boolean value.
+ne (self, other) object.
+Constrained type variables can only take on one of the types in the list of constraints.
+mod (self, other) object.
+rlshift (self, other) object.
+The precise pattern binding rules vary per pattern type and are specified below.
+In fact, the not-a-number values are an example for not following these rules.
+Class Patterns A class pattern represents a class and its positional and keyword arguments (if any).
+The class name is bound to this class object in the original local namespace.
+statement Execute the (one-line) statement in the context of the current stack frame.
+As such, they cannot be indexed by any subscript.
+exit (self, exc type, exc value, traceback) Exit the runtime context related to this object.
+If the pattern succeeds, the corresponding guard (if present) is evaluated.
+new (cls , ...
+A suite is a group of statements controlled by a clause.
+isub (self, other) object.
+The built-in containers typically assume identical objects are equal to themselves.
+Type parameter lists for generic classes.
+Any non-string iterable may be assigned to slots .
+match args This class variable can be assigned a tuple of strings.
+Do not rely on bindings being made for a failed match.
+Note that functions created with lambda expressions cannot contain statements or annotations.
+This attribute must be set to the fully qualified name of the module.
+imod (self, other) object.
+A character is not a separate data type but a string of exactly one character.
+Ellipsis This type has a single value.
+Identifiers and keywords Identifiers (also referred to as names ) are described by the following lexical definitions.
+Raw strings and byte strings are supported.
+Padding is done using the specified fillchar (default is an ASCII space).
+irshift (self, other) object.
+The function definition does not execute the function body; this gets executed only when the function is called.
+Finally, the sequence object is asked to replace the slice with the items of the assigned sequence.
+The action of a slots declaration is not limited to the class where it is defined.
+Matching stops as soon as a subpattern fails.
+The actual nature and management of these resources is implementation-specific.
+If no pattern arguments are present, the pattern succeeds.
+Complex numbers are represented as a pair of floating-point numbers and have the same restrictions on their range.
+iter (self) This method is called when an iterator is required for a container.
+and (self, other) object.
+If an attribute is not found on a module object through the normal lookup, i.e.
+This allows individual instances to acquire behaviors that differ from other instances of the same class.
+That new exception causes the old one to be lost.
+A similar action takes place on the trailing end.
+to sequences, but not to sets or mappings).
+when an assertion fails).
+Otherwise, the subsequent steps depend on whether keyword or positional argument patterns are present.
+The numeric arguments are first converted to a common type.
+aiter () running True while running: try: TARGET await iter.
+Without expression , list all display expressions for the current frame.
+Note: Users should generally never rely on a pattern being evaluated.
+pdb.post mortem(t None) Enter post-mortem debugging of the given exception or traceback object.
+Mutable Sequence Types The operations in the following table are defined on mutable sequence types.
+For instance bindings, the precedence of descriptor invocation depends on which descriptor methods are defined.
+iand (self, other) object.
+slots are implemented at the class level by creating descriptors for each variable name.
+An empty tuple can be formed by an empty pair of parentheses.
+delete (self, instance) Called to delete the attribute on an instance instance of the owner class.
+An iterable must be returned.
+except OSError as e: ...
+In this case, the cycle will be later detected and deleted by the cyclic garbage collector .
+See section Special method names.
+That index will continue to march forward (or backward) even if the underlying sequence is mutated.
+More will likely be defined in future versions of Python.
+If only one namespace is specified, it is used for both.
+round (self , ndigits ) object.
+self.x, self.y x, y ...
+The name is rebound if it was already bound.
+Otherwise, the subsequent steps depend on whether keyword or positional argument patterns are present.
+Depending on implementation, the interpreter may cache values or use other optimizations which skip repeated evaluations.
+Think of each process itself as the data part of its program.
+If found, it is called with the attribute name and the result is returned.
+The Python interpreter raises an exception when it detects a run-time error (such as division by zero).
+Group Patterns -------------- A group pattern allows users to add parentheses around patterns to emphasize the intended grouping.
+Not all hosts support multiple threads per process, but most do.
+The debugger will not step into frames that originate in a module that matches one of these patterns.
+Processes are isolated and independent from one another.
+annotations A dictionary containing variable annotations collected during class body execution.
+The command must not be enclosed in quotes.
+Keys views are set-like since their entries are unique and hashable .
+The chars argument is not a suffix; rather, all combinations of its values are stripped.
+getattribute ( args) ...
+sub (self, other) object.
+The specification for relative imports is contained in the Package Relative Imports section.
+If you want Pdb not to touch the SIGINT handler, set nosigint to true.
+Either way, the threads effectively run at a non- synchronized rate.
+This merged exception group propagates on: try: ...
+The list is in definition order.
+alias name command Create an alias called name that executes command .
+A static method object is a wrapper around any other object, usually a user-defined method object.
+rsub (self, other) object.
+Lists are generic over the types of their items.
+rmul (self, other) object.
+iand (self, other) object.
+Padding is done using the specified fillchar (default is an ASCII space).
+display expression Display the value of expression if it changed, each time execution stops in the current frame.
+This can be used to get the value of the cell, as well as set the value.
+This temporary change affects other threads.
+Note: A single pattern enclosed in parentheses without a trailing comma (e.g.
+The star subpattern may occur in any position.
+To be able to use that kind of pattern, the class needs to define a match args attribute.
+The parameters describe the exception that caused the context to be exited.
+rmul (self, other) object.
+See Module specs for more details.
+Remaining non-star subpatterns are matched to their corresponding subject items, as for a fixed-length sequence.
+Possible binding of matched values to a name.
+Customizing module attribute access module.
+Objects that are equal should either have the same hash value, or be marked as unhashable.
+iter (self) This method is called when an iterator is required for a container.
+See Generic classes for more.
+firstlineno The line number of the first line of the class definition, including decorators.
+The field name itself begins with an arg name that is either a number or a keyword.
+Their definition may change in the future.
+This uses lambda expressions, described in section Lambdas.
+Exactly eight hex digits are required.
+For example: import sys from types import ModuleType class VerboseModule(ModuleType): def repr (self): return f'Verbose self.
+a(rgs) Print the arguments of the current function and their current values.
+Type Objects Type objects represent the various object types.
+Literal Patterns A literal pattern corresponds to most literals in Python.
+Padding is done using the specified fillchar (default is an ASCII space).
+rfloordiv (self, other) object.
+Each thread state, over its lifetime, is always tied to exactly one interpreter and exactly one host thread.
+This indicates to static type checkers that the class is generic.
+For more information on context managers, see Context Manager Types.
+Examples of containers are tuples, lists and dictionaries.
+Only available in the bottom-most frame.
+If condition is absent, any existing condition is removed; i.e., the breakpoint is made unconditional.
+The comment above about negative indexes also applies to negative slice positions.
+The objects do not need to have the same type.
+The result is then bound to the class name.
+Should return true if item is in self , false otherwise.
+rrshift (self, other) object.
+They are independent and isolated from one another.
+Unless the syntax is explicitly given, operators are binary.
+The subsequent steps depend on whether the sequence pattern is fixed or variable-length.
+n(ext) Continue execution until the next line in the current function is reached or it returns.
+Each member of the tuple should be a type (again, this is not enforced at runtime).
+See Format specification mini-language for a description of the standard formatting syntax.
+xor (self, other) object.
+isub (self, other) object.
+Class creation can be customized heavily using metaclasses.
+Current system names are discussed in the Special method names section and elsewhere.
+Each breakpoint is assigned a number to which all the other breakpoint commands refer.
+Create a shallow copy of sequence .
+This is called instead of the normal mechanism (i.e.
+If the raised exception is not handled, both exceptions will be printed: try: ...
+Otherwise, it has no additional syntax.
+getattribute (self, name) Called unconditionally to implement attribute accesses for instances of the class.
+rpow (self, other , modulo ) object.
+Like function objects, bound method objects support getting arbitrary attributes.
+Comparison operators implement a particular notion of what the value of an object is.
+Note: references to global and builtin names are not included.
+This method should return a new iterator object that can iterate over all the objects in the container.
+Aliases can have parameters which allows one a certain level of adaptability to the context under examination.
+The return value must be a string object.
+class The class to which a class instance belongs.
+That behaviour is the reason why the following code raises an exception: class C: ...
+There are currently two intrinsic mutable sequence types: Lists The items of a list are arbitrary Python objects.
+Any non-string iterable may be assigned to slots .
+With a filename:lineno argument, clear all the breakpoints at this line.
+At most one star subpattern may be in a sequence pattern.
+Restrictions on the types of the key values are listed earlier in section The standard type hierarchy.
+copy() Return a shallow copy of the dictionary.
+ignore bpnumber count Set the ignore count for the given breakpoint number.
+Python lacks declarations and allows name binding operations to occur anywhere within a code block.
+If this raises an exception, the exception bubbles up.
+Entering a blank line repeats the last command entered.
+This allows the formatting of a value to be dynamically specified.
+sub (self, other) object.
+Extensions must define their own conversion behavior.
+The Python interpreter raises an exception when it detects a run-time error (such as division by zero).
+Identifiers (Names) An identifier occurring as an atom is a name.
+Types affect almost all aspects of object behavior.
+Can only be used inside a coroutine function .
+name 'keyboard smashing' typing.
+When the name is bound to an object, evaluation of the atom yields that object.
+This is generally not what was intended.
+An iterable must be returned.
+For example: python -m pdb -c command (-m module pyfile) args ...
+For classes and functions that are not generic, this will be an empty tuple.
+The namespace of the class definition becomes the attribute dictionary of the class.
+Such a function, when called, returns a coroutine object.
+NotImplemented This type has a single value.
+codeobject.co lines() Returns an iterator that yields information about successive ranges of bytecode s.
+Restart the debugged Python program.
+For other presentation types, this option is not supported.
+j(ump) lineno Set the next line that will be executed.
+Position tuples corresponding to artificial instructions.
+mod (self, other) object.
+Await expression Suspend the execution of coroutine on an awaitable object.
+iter(d) Return an iterator over the keys of the dictionary.
+floordiv (self, other) object.
+The keyword is looked up as an attribute on the subject.
+This means that they are not evaluated when the type alias or type variable is created.
+Unlike function objects, code objects are immutable and contain no references (directly or indirectly) to mutable objects.
+The following code: async with EXPRESSION as TARGET: SUITE is semantically equivalent to: manager (EXPRESSION) aenter manager.
+Without argument, clear all breaks (but first ask confirmation).
+Remaining non-star subpatterns are matched to their corresponding subject items, as for a fixed-length sequence.
+The process, as the data part, is the execution context in which the program runs.
+For mappings, it should iterate over the keys of the container.
+The assigned object should be a sequence object of the same type.
+source expression Try to get source code of expression and display it.
+(I.e., guard evaluation must happen in order.) Guard evaluation must stop once a case block is selected.
+If iterable is already a tuple, it is returned unchanged.
+The interesting runtime semantics depend on the specific feature enabled by the future statement.
+The arguments are those passed to the class constructor expression.
+It may include other thread-specific resources.
+d key Return the item of d with key key .
+Mutable sequences ----------------- Mutable sequences can be changed after they are created.
+Otherwise, any valid keys can be used.
+This is also called a finalizer or (improperly) a destructor.
+This positional information can be missing.
+divmod (self, other) object.
+Ultimately, the external utility of the global runtime is limited to managing interpreters.
+lt (self, other) object.
+Reserved classes of identifiers Certain classes of identifiers (besides keywords) have special meanings.
+rmod (self, other) object.
+That is, two range objects are considered equal if they represent the same sequence of values.
+A class has a namespace implemented by a dictionary object.
+Names may be resolved in the local and global namespaces of the caller.
+Chapter Objects, values and types states that objects have a value (in addition to type and identity).
+Keys and values are iterated over in insertion order.
+This may be counter-intuitive to humans.
+If a name is bound at the module level, it is a global variable.
+Formally, a digit is a character that has the property value Numeric Type Digit or Numeric Type Decimal.
+rtruediv (self, other) object.
+This rule is subtle.
+Such decisions cannot be pushed off until runtime.
+The separator between elements is the string providing this method.
+However, it is possible to insert a curly brace with a nested replacement field.
+Each command typed interactively is a block.
+A code block is executed in an execution frame .
+With optional end , stop comparing at that position.
+Exactly four hex digits are required.
+It also supports post-mortem debugging and can be called under program control.
+This is typically used for debugging, so it is important that the representation is information-rich and unambiguous.
+add (self, other) object.
+Which approach is more appropriate depends on the application.
+All argument expressions are evaluated before the call is attempted.
+cl(ear) filename:lineno bpnumber ...
+The match statement is used for pattern matching.
+The double star pattern must be the last subpattern in the mapping pattern.
+rand (self, other) object.
+The namespace of the class definition becomes the attribute dictionary of the class.
+Note that some of these operations also apply to certain non- numeric types.
+Otherwise, they are evaluated when the function definition is executed.
+If there are no further case blocks, the match statement is completed.
+The target is only evaluated once.
+Interaction with dynamic features Name resolution of free variables occurs at runtime, not at compile time.
+Note, k cannot be zero.
+Note that the default locale is not the system locale.
+These attributes can have any type.
+Literal Patterns ---------------- A literal pattern corresponds to most literals in Python.
+irshift (self, other) object.
+slots declared in parents are available in child classes.
+Elements from these iterables are treated as if they were additional positional arguments.
+If there are N positional arguments, they are placed in the first N slots.
+A parenthesized tuple of expressions after the colon indicates a set of constraints (e.g.
+Presence of this method indicates that the numeric object is an integer type.
+Remove all items from sequence .
+If no pattern arguments are present, the pattern succeeds.
+delete (self, instance) Called to delete the attribute on an instance instance of the owner class.
+Tuples implement all of the common sequence operations.
+imatmul (self, other) object.
+print(f'caught type(e) with nested e.exceptions ') ...
+Should return an estimated length for the object (which may be greater or less than the actual length).
+Value Patterns A value pattern represents a named value in Python.
+See path attributes on modules for more details.
+Previously the attribute was optional.
+An iterator is created for that iterable.
+The parameters describe the exception that caused the context to be exited.
+Sequence Patterns ----------------- A sequence pattern contains several subpatterns to be matched against sequence elements.
+The match attempt can also bind some or all of the standalone names within the pattern.
+Thus multi-threaded programs must take care to coordinate access to intentionally shared resources.
+Multiple decorators are applied in nested fashion.
+iadd (self, other) object.
+If none of the other commands print anything, you see no sign that the breakpoint was reached.
+Triple-quoted strings are supported.
+Multiple evaluations of the same attribute reference may yield different objects.
+Programs are strongly recommended to explicitly close such objects.
+Normally, a decimal- point character appears in the result of these conversions only if a digit follows it.
+rrshift (self, other) object.
+Special Attributes The implementation adds a few special read-only attributes to several object types, where they are relevant.
+instancecheck (self, instance) Return true if instance should be considered a (direct or indirect) instance of class .
+Static method objects are also callable.
+The method must release any resources associated with the buffer.
+iterable may be either a sequence, a container that supports iteration, or an iterator object.
+Character keys will then be converted to ordinals.
+Two dots means up one package level.
+A Python implementation may support using multiple interpreters at the same time in the same process.
+File objects implement common methods, listed below, to simplify usage in generic code.
+le (self, other) object.
+In the latter case, the sequences are concatenated.
+The double star pattern must be the last subpattern in the mapping pattern.
+Virtual subclassing is not considered.
+The format spec argument is a string that contains a description of the formatting options desired.
+For example: comment string ' .......
+contains (self, item) Called to implement membership test operators.
+str.casefold() Return a casefolded copy of the string.
+They cannot be defined as class methods in the actual class.
+code The code object representing the compiled function body.
+The exact behavior is dependent on implementation and may vary.
+Binary arithmetic operations The binary arithmetic operations have the conventional priority levels.
+See the FAQ entry on UnboundLocalError for examples.
+Please refer to section Function definitions for the syntax of formal parameter lists.
+Enable the breakpoints specified.
+The for-loop makes assignments to the variables in the target list.
+store the value in the instance dictionary).
+Emulating container types The following methods can be defined to implement container objects.
+Built-in methods are described with the types that support them.
+Previously, these commands had no effect.
+This option is only valid for integer, float and complex types.
+To set a temporary global variable, use a convenience variable .
+mul (self, other) object.
+Built-in functions ------------------ A built-in function object is a wrapper around a C function.
+For set elements, the same immutability rules apply as for dictionary keys.
+If a local variable is defined in a block, its scope includes that block.
+The precision is not allowed for integer presentation types.
+They are all redundant because they are always enabled, and only kept for backwards compatibility.
+Lists are formed by placing a comma-separated list of expressions in square brackets.
+See section Literals for details.
+print(f'caught type(e) with nested e.exceptions ') ...
+See also: Annotations Best Practices.
+If an attribute is not found on a module object through the normal lookup, i.e.
+This is called object resurrection .
+The suite is executed.
+def init (self, x, y): ...

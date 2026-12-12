@@ -1,0 +1,8 @@
+## İnternetli bilgisayarda derlerken Component Registry'den iner (registry'siz derleme: ana CMakeLists.txt'ye bak)
+dependencies:
+  idf:
+    version: ">=5.4"
+  espressif/esp_peer: "^1.5"
+  espressif/esp_libsrtp: "^1.0"
+  espressif/esp_audio_codec: "^2.6"
+  espressif/mdns: "^1.8"

@@ -19,7 +19,8 @@ class PlayEngine {
   void init(uint8_t *buf, size_t cap, int block, size_t prebufBytes) {
     ring_ = buf; cap_ = cap & ~(size_t)1; block_ = block; prebuf_ = prebufBytes;
     head_ = 0; tail_ = 0; flushTo_ = 0;
-    flushReq_ = false; endPending_ = false;
+    flushReq_ = false; fadeReq_ = false; fadingOut_ = false; endPending_ = false;
+    fadeStop_ = 0; fadeSamples_ = 0; fadeOutRem_ = 0; fadeOutDen_ = 1; fadeOutTarget_ = 0;
     playing_ = false; active_ = false;
     fadePos_ = 0; rampLeft_ = 0; lastOut_ = 0; lastDataMs_ = 0;
   }
@@ -42,7 +43,18 @@ class PlayEngine {
     return len;
   }
   // Çalmayı hemen keser. Bundan sonra yazılan ses korunur.
-  void flush() { endPending_ = false; flushTo_ = head_; flushReq_ = true; }
+  void flush() { endPending_ = false; fadeReq_ = false; flushTo_ = head_; flushReq_ = true; }
+  // Çalmayı fadeSamples örnek boyunca yumuşakça sönümlendirip durdurur; o ana kadar birikmiş
+  // eski sesin kalanı atılır, sonrasında yazılan yeni ses korunur (2.9.25).
+  void softFlush(size_t fadeSamples) {
+    if (!ring_) return;
+    if (fadeSamples == 0) { flush(); return; }
+    endPending_ = false;
+    fadeStop_ = head_;
+    fadeSamples_ = fadeSamples;
+    fadeReq_ = true;
+  }
+  bool isActive() const { return active_ && !fadeReq_ && !fadingOut_; }
   // "Bu cevabın sesi tamam": tampon boşalınca bitiş olayı üretilir.
   void markEnd() { endPending_ = true; }
 
@@ -68,8 +80,62 @@ class PlayEngine {
     if (flushReq_) {
       tail_ = flushTo_;
       flushReq_ = false;
+      fadeReq_ = false;
+      fadingOut_ = false;
       playing_ = false;
       if (active_) { active_ = false; evEnd_ = true; }
+    } else if (fadeReq_) {
+      fadeReq_ = false;
+      size_t stop = fadeStop_;
+      size_t t = tail_;
+      size_t oldAvail = stop >= t ? stop - t : cap_ - t + stop;
+      size_t availSmp = oldAvail / 2;
+      if (playing_ && availSmp > 0) {
+        fadeOutRem_ = fadeSamples_ < availSmp ? fadeSamples_ : availSmp;
+        fadeOutDen_ = fadeOutRem_ > 0 ? fadeOutRem_ : 1;
+        fadeOutTarget_ = stop;
+        fadingOut_ = true;
+      } else {
+        tail_ = stop;
+        playing_ = false;
+        fadingOut_ = false;
+        if (active_) { active_ = false; evEnd_ = true; }
+      }
+    }
+
+    if (fadingOut_) {
+      size_t wantSmp = (size_t)block_ < fadeOutRem_ ? (size_t)block_ : fadeOutRem_;
+      size_t want = wantSmp * 2;
+      size_t t = tail_;
+      size_t first = want < cap_ - t ? want : cap_ - t;
+      memcpy((uint8_t *)monoScratch, ring_ + t, first);
+      if (want > first) memcpy((uint8_t *)monoScratch + first, ring_, want - first);
+      tail_ = (t + want) % cap_;
+      int32_t g = gain_;
+      uint16_t peak = 0;
+      for (int i = 0; i < block_; i++) {
+        int32_t s = 0;
+        if ((size_t)i < wantSmp) {
+          s = ((int32_t)monoScratch[i] * g) >> 15;
+          if (fadePos_ < kFade) { s = s * fadePos_ / kFade; fadePos_++; }
+          if (fadeOutRem_ > 0) fadeOutRem_--;
+          s = (int32_t)((int64_t)s * (int64_t)fadeOutRem_ / (int64_t)fadeOutDen_);
+        }
+        int16_t v = sat16(s);
+        uint16_t a = (uint16_t)(v < 0 ? -(int32_t)v : v);
+        if (a > peak) peak = a;
+        stereoOut[2 * i] = v;
+        stereoOut[2 * i + 1] = v;
+      }
+      if (fadeOutRem_ == 0) {
+        fadingOut_ = false;
+        tail_ = fadeOutTarget_;
+        playing_ = false;
+        rampLeft_ = 0;
+        lastOut_ = 0;
+        if (active_) { active_ = false; evEnd_ = true; }
+      }
+      return peak;
     }
 
     // Önce bitiş işareti, sonra doluluk okunur: işaret ses yazıldıktan sonra
@@ -141,13 +207,14 @@ class PlayEngine {
   size_t cap_ = 0;
   volatile size_t prebuf_ = 0;
   int block_ = 0;
-  volatile size_t head_ = 0, tail_ = 0, flushTo_ = 0;
-  volatile bool flushReq_ = false, endPending_ = false;
+  volatile size_t head_ = 0, tail_ = 0, flushTo_ = 0, fadeStop_ = 0, fadeSamples_ = 0;
+  volatile bool flushReq_ = false, fadeReq_ = false, endPending_ = false;
   volatile bool evStart_ = false, evEnd_ = false;
   volatile uint32_t overflow_ = 0, underrun_ = 0;
   volatile int32_t gain_ = 32768;
   // yalnızca okuyan tarafın durumu
-  bool playing_ = false, active_ = false;
+  bool playing_ = false, active_ = false, fadingOut_ = false;
+  size_t fadeOutRem_ = 0, fadeOutDen_ = 1, fadeOutTarget_ = 0;
   int fadePos_ = 0, rampLeft_ = 0;
   int16_t lastOut_ = 0;
   uint32_t lastDataMs_ = 0;

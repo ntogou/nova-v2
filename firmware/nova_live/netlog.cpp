@@ -1,4 +1,5 @@
 #include "netlog.h"
+#include "utf8kopya.h"
 #include <WiFi.h>
 #include <WebServer.h>
 #include <ArduinoOTA.h>
@@ -14,6 +15,7 @@
 #include "freertos/semphr.h"
 #include "config.h"
 #include "secrets.h"
+#include "seskayit.h"
 
 TeeLog Log;
 
@@ -45,6 +47,7 @@ int crashStreak = 0;
 esp_reset_reason_t bootReason = ESP_RST_UNKNOWN;
 char *tail = nullptr;                   // önceki çalışmanın son satırları (açılış raporunda yazılıp bırakılır)
 size_t tailLen = 0;
+char oncekiSon[200] = "";               // 2.9.19: beklenen yeniden başlamada önceki çalışmanın son satırı
 
 WebServer server(80);
 bool started = false;
@@ -62,12 +65,13 @@ bool upAuth = false, upOk = false, upFirst = false, upFailed = false;
 size_t upTotal = 0, upDone = 0;
 String upErr;
 
+// OTA_PASS ESP-IDF derlemesinde NVS'ten okunur (kimlik.h): değer açılıştan sonra, netStart'ta alınır.
 #ifdef OTA_PASS
-const char kPassRaw[] = OTA_PASS;
+const char *passHam() { return OTA_PASS; }
 #else
-const char kPassRaw[] = "";
+const char *passHam() { return ""; }
 #endif
-const char *kPass = nullptr;            // netStart'ta geçerliyse kPassRaw'a bağlanır
+const char *kPass = nullptr;            // netStart'ta geçerliyse şifreye bağlanır
 
 // Panel sayfası (A · Bakır Çekirdek): nova_tools/panel.html'den üretilir
 #include "panel_sayfa.h"
@@ -142,8 +146,7 @@ void handleSay() {
   String t = server.arg("t");
   t.trim();
   if (t.length()) {
-    strncpy(question, t.c_str(), sizeof(question) - 1);
-    question[sizeof(question) - 1] = 0;
+    utf8Kopyala(question, sizeof(question), t.c_str());   // harf sınırında (inceleme C1)
     questionReady = true;
   }
   server.send(200, "text/plain", "ok");
@@ -172,6 +175,75 @@ void handleArac() {
   panel.arac(ad.c_str(), args.c_str(), out, sizeof(out));
   server.sendHeader("Cache-Control", "no-store");
   server.send(200, "text/plain; charset=utf-8", out);
+}
+
+// Teşhis kaydı (2.9.6): son saniyelerin WAV'ı. İndirme sürerken kayıt durur, bitince sürer.
+void handleKayit() {
+  if (!auth()) return;
+  int iz = seskayit::izCoz(server.arg("k").c_str());
+  if (iz < -1 || !panel.kayitDondur || !panel.kayitOku) { server.send(400, "text/plain; charset=utf-8", "Hata: iz yok"); return; }
+  uint32_t n = panel.kayitDondur();
+  if (!n) {
+    if (panel.kayitBirak) panel.kayitBirak();
+    Log.println("[yankı] teşhis kaydı indirilmek istendi ama boş (kayıt yalnızca araya girme açıkken, oturumda dolar)");
+    server.send(404, "text/plain; charset=utf-8",
+                "Kayıt yok: önce panelden teşhis kaydını aç, araya girme açıkken Nova'yla konuş, sonra indir.");
+    return;
+  }
+  const int kanal = iz < 0 ? seskayit::IZ_SAYISI : 1;
+  const size_t PARCA = 1024;                    // örnek (kanal başına)
+  int16_t *buf = (int16_t *)heap_caps_malloc(PARCA * kanal * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!buf) {
+    if (panel.kayitBirak) panel.kayitBirak();
+    server.send(503, "text/plain; charset=utf-8", "bellek yok");
+    return;
+  }
+  static const char *const AD[] = {"ham", "ref", "aec", "model"};
+  char dosya[64];
+  snprintf(dosya, sizeof(dosya), "attachment; filename=\"nova_%s.wav\"", iz < 0 ? "hepsi" : AD[iz]);
+  uint8_t bas[44];
+  seskayit::wavBaslik(bas, n, kanal, 16000);
+  server.sendHeader("Cache-Control", "no-store");
+  server.sendHeader("Content-Disposition", dosya);
+  server.setContentLength(44 + (size_t)n * kanal * 2);
+  server.send(200, "audio/wav", "");
+  server.sendContent((const char *)bas, sizeof(bas));
+  for (uint32_t at = 0; at < n;) {
+    size_t k = panel.kayitOku(iz, at, buf, PARCA);
+    if (!k) break;
+    server.sendContent((const char *)buf, k * kanal * 2);
+    at += (uint32_t)k;
+  }
+  heap_caps_free(buf);
+  if (panel.kayitBirak) panel.kayitBirak();
+  // 2.9.10: indirme kayda yazılır (23 Kasım: kullanıcı kaydı açtı ama dosya inmedi; indirilip indirilmediği görünmüyordu)
+  Log.printf("[yankı] teşhis kaydı indirildi: %s, %.1f sn\n", iz < 0 ? "dört iz" : AD[iz], n / 16000.0f);
+}
+
+// Uyandırma örneği (2.9.31): özel "Hey Nova" modelinin eğitimi için, uyandırma motoruna giden ses (16 kHz mono)
+void handleOrnek() {
+  if (!auth()) return;
+  const int16_t *v = nullptr;
+  char ad[64] = "nova_uyanma.wav";
+  uint32_t n = panel.ornekAl ? panel.ornekAl(&v, ad, sizeof(ad)) : 0;
+  if (!n || !v) {
+    server.send(404, "text/plain; charset=utf-8", "Örnek kaydı yok: önce panelden kaydet, kayıt bitince indir.");
+    return;
+  }
+  uint8_t bas[44];
+  seskayit::wavBaslik(bas, n, 1, 16000);
+  char cd[96];
+  snprintf(cd, sizeof(cd), "attachment; filename=\"%s\"", ad);
+  server.sendHeader("Cache-Control", "no-store");
+  server.sendHeader("Content-Disposition", cd);
+  server.setContentLength(44 + (size_t)n * 2);
+  server.send(200, "audio/wav", "");
+  server.sendContent((const char *)bas, sizeof(bas));
+  const size_t PARCA = 4096;                    // bayt
+  for (size_t at = 0, top = (size_t)n * 2; at < top; at += PARCA)
+    server.sendContent((const char *)v + at, top - at < PARCA ? top - at : PARCA);
+  if (panel.ornekIndi) panel.ornekIndi();
+  Log.printf("[uyan] örnek kaydı indirildi: %s (%.1f sn)\n", ad, n / 16000.0f);
 }
 
 void otaBegan(const char *how) {
@@ -348,7 +420,8 @@ void reportRollback() {
 
 }  // namespace
 
-size_t TeeLog::write(const uint8_t *buf, size_t n) {
+// Kayda ham yazma: Serial, sayfanın halkası ve yeniden başlamaya dayanan RTC kuyruğu.
+static void hamYaz(const uint8_t *buf, size_t n) {
   Serial.write(buf, n);
   if (mtx && n <= RING && xSemaphoreTake(mtx, pdMS_TO_TICKS(20))) {
     if (ring) {
@@ -365,6 +438,37 @@ size_t TeeLog::write(const uint8_t *buf, size_t n) {
       rtcLog.len = rtcLog.len + n > RTC_TAIL ? RTC_TAIL : rtcLog.len + (uint32_t)n;
     }
     xSemaphoreGive(mtx);
+  }
+}
+
+// 2.9.15: her satırın başında açılıştan beri geçen süre (sn, iki ondalık): "312.45 [sen] ...". Böylece
+// sözün, kesmenin, kapının ve ekranın ne zaman olduğu satır sırasından tahmin edilmez. Satır çoğunlukla tek
+// yazmayla gelir; kısaysa ön ekle birlikte tek parça yazılır (başka görevin satırı araya girmesin).
+static volatile bool satirBasi = true;
+size_t TeeLog::write(const uint8_t *buf, size_t n) {
+  size_t i = 0;
+  while (i < n) {
+    size_t j = i;
+    while (j < n && buf[j] != '\n') j++;
+    if (j < n) j++;                                   // satır sonu dahil
+    char z[16];
+    int zl = 0;
+    if (satirBasi && buf[i] != '\n' && buf[i] != '\r') {
+      uint32_t ms = millis();
+      zl = snprintf(z, sizeof(z), "%lu.%02lu ", (unsigned long)(ms / 1000), (unsigned long)(ms % 1000 / 10));
+    }
+    size_t parca = j - i;
+    if (zl > 0 && (size_t)zl + parca <= 200) {
+      uint8_t b[200];
+      memcpy(b, z, (size_t)zl);
+      memcpy(b + zl, buf + i, parca);
+      hamYaz(b, (size_t)zl + parca);
+    } else {
+      if (zl > 0) hamYaz((const uint8_t *)z, (size_t)zl);
+      hamYaz(buf + i, parca);
+    }
+    satirBasi = buf[j - 1] == '\n';
+    i = j;
   }
   return n;
 }
@@ -391,6 +495,18 @@ void netBegin() {
       for (size_t i = 0; i < tailLen; i++) tail[i] = rtcLog.buf[(start + i) % RTC_TAIL];
     }
   }
+  // 2.9.19: beklenen yeniden başlamada (yükleme, komut) önceki çalışmanın son satırı. Panel son satırları
+  // kart kapanmadan çekemiyor; hangi komutla yeniden başlandığı buradan görünür.
+  if (valid && !bad && rtcLog.len) {
+    size_t start = (rtcLog.pos + RTC_TAIL - rtcLog.len) % RTC_TAIL;
+    size_t end = rtcLog.len;
+    while (end > 0 && (rtcLog.buf[(start + end - 1) % RTC_TAIL] == '\n' || rtcLog.buf[(start + end - 1) % RTC_TAIL] == '\r')) end--;
+    size_t b = end;
+    while (b > 0 && rtcLog.buf[(start + b - 1) % RTC_TAIL] != '\n') b--;
+    size_t k = 0;
+    for (size_t i = b; i < end && k + 1 < sizeof(oncekiSon); i++) oncekiSon[k++] = rtcLog.buf[(start + i) % RTC_TAIL];
+    oncekiSon[k] = 0;
+  }
   crashStreak = bad ? (valid ? (int)rtcLog.streak + 1 : 1) : 0;
   rtcLog.magic = RTC_MAGIC;
   rtcLog.pos = rtcLog.len = 0;
@@ -410,6 +526,8 @@ void netBootReport() {
     Log.printf("[açılış] UYARI: önceki çalışma beklenmedik şekilde bitti (art arda %d. kez).%s\n", crashStreak,
                tailLen ? " Son satırları:" : "");
     if (tailLen) printTail(tail, tailLen);
+  } else if (oncekiSon[0]) {
+    Log.printf("[açılış] önceki çalışmanın son satırı: %s\n", oncekiSon);
   }
   free(tail);
   tail = nullptr;
@@ -440,6 +558,7 @@ void netConfirmFirmware() {
 void netStart(const NetOtaHooks &hooks) {
   if (started) return;
   started = true;
+  const char *kPassRaw = passHam();
   if (!kPassRaw[0] || strstr(kPassRaw, "BURAYA")) {
     Log.println("[ağ] kablosuz yükleme ve kayıt sayfası KAPALI: secrets.h'ye kendi şifrenle "
                 "#define OTA_PASS \"...\" satırını ekleyip bir kez kabloyla yükle");
@@ -470,6 +589,8 @@ void netStart(const NetOtaHooks &hooks) {
   server.on("/say", handleSay);
   server.on("/durum", handleDurum);
   server.on("/arac", handleArac);
+  server.on("/kayit.wav", handleKayit);
+  server.on("/uyanma.wav", handleOrnek);
   server.on("/update", HTTP_POST, handleUpdateDone, handleUpload);
   static const char *BASLIK[] = {"X-Nova"};
   server.collectHeaders(BASLIK, 1);
@@ -497,7 +618,6 @@ int netReadCommand() {
 bool netReadQuestion(char *buf, size_t cap) {
   if (!questionReady || !cap) return false;
   questionReady = false;
-  strncpy(buf, question, cap - 1);
-  buf[cap - 1] = 0;
+  utf8Kopyala(buf, cap, question);
   return true;
 }

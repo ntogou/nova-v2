@@ -1,7 +1,7 @@
 #include "araclar.h"
 #include "hafiza.h"
 #include "config.h"
-#include "src/ArduinoJson-v7.4.2.h"
+#include "psjson.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -163,7 +163,7 @@ const char *aracEtiketi(const char *ad) {
 }
 
 void aracCalistir(const char *ad, const char *argsJson, char *out, size_t cap) {
-  JsonDocument a;
+  JsonDocument a(psJsonAlloc());
   if (deserializeJson(a, argsJson && *argsJson ? argsJson : "{}")) a.to<JsonObject>();
   int64_t simdi = O.simdi ? O.simdi() : 0;
 

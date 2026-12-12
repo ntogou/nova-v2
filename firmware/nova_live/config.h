@@ -2,7 +2,7 @@
 // Pin haritası 10 Ekim 2026'da lehimlenen haliyle.
 #pragma once
 
-#define FW_VERSION "2.9.0"
+#define FW_VERSION "2.9.33"   // 2.9.33 (4 Aralık): özel "Hey Nova" modeli (microWakeWord, yapay sesle eğitilmiş v3); 2.9.32: ekran DMA çökmesi düzeltildi; 2.9.31: uyandırma örneği kaydı
 
 // ---------- Pinler ----------
 // Sağ amfi (MAX98357A)
@@ -50,6 +50,10 @@
 #define TFT_ROTATION   1
 #define TFT_SPI_HZ     16000000   // elle çekilmiş tellerde güvenli hız; sorun yoksa 27000000 yapılabilir
 #define UI_FPS         20
+// 2.9.30: kare ekrana ESP-IDF spi_master ve DMA ile gidebilir. 2.9.30-31'de kartta SPI kesmesinde çöktü (4 Aralık);
+// 2.9.32'den beri yoklamalı (kesmesiz) ve panelde "Ekran DMA" ile açılır, varsayılan kapalı (eski yol: Adafruit).
+// Açıkken kart çökerse sonraki açılışta kendiliğinden kapanır. 0: DMA kodu hiç derlenmez.
+#define UI_SPI_DMA     1
 
 // ---------- Ses ----------
 #define MIC_RATE           16000
@@ -121,8 +125,9 @@
 #define OPENAI_PORT        443
 #endif
 // Ücret: bağlı kalınan süre (dakikası GPTLIVE_USD_PER_MIN dolar) + arka modelin jetonları.
+// 2.9.5: gpt-live-1.1 (20 Kasım 2026'da API'ye geldi). Eskisine dönmek için "gpt-live-1".
 #ifndef GPTLIVE_MODEL
-#define GPTLIVE_MODEL      "gpt-live-1"
+#define GPTLIVE_MODEL      "gpt-live-1.1"
 #endif
 // Sesler: marin (varsayılan), cedar, alloy, ash, ballad, coral, echo, sage, shimmer, verse ve bu modelle
 // gelenler: quartz, ripple, vesper, willow, stone, gleam, meridian, bossa, tempo, beacon, delta, cinder,
@@ -178,6 +183,33 @@
 #define GPTLIVE_PREBUF_MAX_MS 650
 // Hoparlör boşaldığında akışta (sessiz parçalar dahil) bundan uzun boşluk varsa ses ağdan geç gelmiş sayılır
 // ve ön tampon büyütülür; yoksa model duraksamıştır, ön tampon değişmez (2.8.1).
+// Ağ birikmesi (2.9.2): ping (ya da cevabı gelmeyen pingin yaşı) GPTLIVE_LAG_HOLD_MS boyunca GPTLIVE_LAG_RTT_MS'in
+// üstünde kalırsa yol tıkanmış demektir: gelen ses saniyelerce geride kalıyor ve kendiliğinden erimiyor (22-24 Ekim
+// kayıtları: ping 4-9 sn, 40 sn sürdü). Kimse konuşmuyorken bağlantı kapatılıp açılır; son satırlar yeni oturuma geçer.
+// Bekleme süresi içinde ve oturum başına en çok GPTLIVE_LAG_MAX kez. 0 = kapalı.
+#ifndef GPTLIVE_LAG_RTT_MS
+#define GPTLIVE_LAG_RTT_MS      2000
+#endif
+#define GPTLIVE_LAG_HOLD_MS     4000
+#define GPTLIVE_LAG_COOLDOWN_MS 30000
+#define GPTLIVE_LAG_MAX         3
+// Kötü ağ kipi (2.9.8): ağ gecikmesi yüzünden bağlantı yenilenince Nova'nın sesi 16 kHz'e iner (~43 KB/sn; 24 kHz
+// ~64 KB/sn, model susarken de akar). Son yenilemeden bu kadar süre sonraki yeni oturumlar da 16 kHz açılır, sonra
+// 24 kHz'e döner. 22 Kasım 17:43 kaydı: evin içinde modeme ping 100-640 ms, sunucuya 9,3 sn, gelen 17-44 KB/sn;
+// Nova kullanıcıyı saniyeler geç ve parça parça duydu. 0 = kapalı (hep GPTLIVE_AUDIO_RATE).
+// mbedTLS belleği PSRAM'de (2.9.9, inceleme A1): şifreli bağlantının iki 16,7 KB'lık tamponu ve el sıkışma belleği
+// iç RAM'den çıkar; açılışta ayrılan 2 x 17 KB TLS yedeği de tutulmaz (boşta +34 KB beklenir). Kartta sorun
+// çıkarsa (bağlanamama, "SSL" hataları) 0 yap: eski düzen (iç RAM + yedek) geri gelir.
+#ifndef TLS_PSRAM
+#define TLS_PSRAM 1
+#endif
+// Emniyet: PSRAM düzeninde art arda bu kadar şifreli bağlantı kurulamazsa o açılış için eski düzene dönülür.
+#define TLS_PSRAM_HATA_SINIRI 3
+// Modem pingi bu değeri geçince kayda "ev ağı yavaş" yazılır (2.9.8; yalnızca uyarı)
+#define MODEM_YAVAS_MS 150
+#ifndef GPTLIVE_LOWRATE_KEEP_MS
+#define GPTLIVE_LOWRATE_KEEP_MS (10UL * 60 * 1000)
+#endif
 #ifndef GPTLIVE_NET_GAP_MS
 #define GPTLIVE_NET_GAP_MS 250
 #endif
@@ -206,6 +238,9 @@
 #endif
 #define GPTLIVE_NOISE_CHECK_MS  3000
 #define GPTLIVE_NOISE_MAX_RMS   800
+// Yükseltilen eşiğin üst sınırı (2.9.9). Eşik her yeni oturumda GPTLIVE_OUT_SILENCE_RMS'e döner; bağlantı
+// yenilemede korunur.
+#define GPTLIVE_SILENCE_RMS_MAX 1200
 // Oturum kapanınca konuşma sunucuda kalmaz. Son satırlar cihazda tutulur ve bu süre içinde yeniden
 // uyandırılırsa yeni oturuma yazı olarak verilir.
 #define GPTLIVE_HISTORY_LINES 16
@@ -255,6 +290,10 @@
 #ifndef WAKE_HOLDOFF_MS
 #define WAKE_HOLDOFF_MS    1500
 #endif
+// Uyandırma örneği kaydı (2.9.31; uyanma_ornek.h): panelde "Hey Nova" / sözsüz kayıt. Uyandırma motoruna giden ses
+// bu kadar saniye PSRAM'e yazılır (60 sn = 1,9 MB), /uyanma.wav olarak indirilir. İndirilmezse bu süre sonra silinir.
+#define UYANMA_ORNEK_SN      60
+#define UYANMA_ORNEK_TUT_MS  (15UL * 60 * 1000)
 
 // ---------- Yankı silme ve araya girme (Aşama 3) ----------
 // 'a': yankı ölçümü (buluta bağlanmadan; 3 sn hışırtı çalar). Hoparlörden mikrofona gecikmeyi ve yankı
@@ -279,12 +318,20 @@
 #define ECHO_DELAY_MAX      4800   // ölçümde aranan en büyük gecikme (300 ms)
 #define ECHO_GATE_MARGIN_DB 8.0f   // Nova konuşurken kapı, ölçülen artık yankının bu kadar üstünde açılır
 #define ECHO_GATE_HANG_MS   250    // kapı açıldıktan sonra açık kalma (hece aralarında kesilmesin)
-// Araya girme (2.8.7): kapı eşiğe yakın bir ses görünce Nova'nın sesi bu kadar kısılır (0 = kapalı); yankı
-// düşer, normal sesle araya girilebilir. 2.8.9'da kapalı (kullanıcı beğenmedi). Bu süre içinde yeni aday ses gelmezse ses geri açılır.
+// Araya girme: Nova konuşurken senin net sözün görülünce Nova'nın sesi bu kadar kısılır (0 = kapalı); gerçek
+// kelimenin yazısı gelince cihaz keser (GPTLIVE_DEVICE_CUT 2). Onay sesinde ya da gülmede kesilmez; bu süre net söz
+// gelmezse ses geri açılır.
+// 2.8.7-2.8.8: kısma eşiğe yaklaşan sese bakıyordu, Nova'nın kendi yankısıyla da tetikleniyordu; kullanıcı beğenmedi,
+// 2.8.9'da kapandı. 2.9.16: hemen kıs, kelimede sus; yalnızca net söz tetikler
+// (kapı açık ve çıkış eşiğin ECHO_DUCK_NET_DB üstünde, ardışık ECHO_DUCK_NET_N parça). Kesme 28 Kasım'da kelimenin
+// yazısını beklediği için sözün başından ~1,5-2 sn sonra oluyordu; kısma ~0,1-0,2 sn'de.
+// 2.9.17: yine kapalı. Kullanıcı kendi "hı hı"sında Nova'nın sesinin düşmesini istemedi; kesme kelimeyi bekliyor.
 #ifndef ECHO_DUCK_DB
 #define ECHO_DUCK_DB        0.0f
 #endif
 #define ECHO_DUCK_HOLD_MS   400
+#define ECHO_DUCK_NET_DB    10.0f
+#define ECHO_DUCK_NET_N     3
 // Kısma adayı: kapı eşiğinin bu kadar dB altına kadar yaklaşan ses, ardışık bu kadar parça (32 ms) sürerse.
 // Kapı açılınca da kısılır. "[yankı] ... kısma N (boşa M)": M, kapı hiç açılmadan biten kısma (yankıyla
 // tetiklenmiş ya da kullanıcı çok kısık); M çoksa eşiğe yaklaşmayı küçült ya da parça sayısını artır.
@@ -294,11 +341,45 @@
 #ifndef ECHO_LOOKBACK_MS
 #define ECHO_LOOKBACK_MS    256
 #endif
+// Teşhis kaydı (2.9.6): panelden açılınca son bu kadar saniye tutulur; 4 iz x 32 KB/sn PSRAM (15 sn: 1,9 MB)
+// Kesme/yankı olayından bu kadar ms sonra teşhis kaydı dondurulur (olay kaydın sonundan önce kalsın)
+#define KAYIT_OLAY_MS 3000
+#ifndef ECHO_KAYIT_SN
+#define ECHO_KAYIT_SN       15
+#endif
 #define ECHO_DEFAULT_ON     0      // ilk açılışta araya girme (sonra 'e' ile değişir, kartta saklanır)
 // Nova'nın cevabı başladıktan sonra bu süre içinde gelen kullanıcı yazısı araya girme sayılmaz: o, kullanıcının
 // bir önceki sözünün geç gelen parçasıdır (model sözün bitiminden ~200 ms önce konuşmaya başlayabiliyor, yazı
 // sesten geç geliyor). 17 Ekim'de bu yüzden Nova'nın cevabının başı kesildi.
 #define GPTLIVE_BARGE_GUARD_MS 1500
+// Nova konuşurken kullanıcının sözü gelince cihaz Nova'yı susturur mu (tamponu atar, turun kalan sesini çalmaz)?
+//   2 (2.9.7): yalnızca gerçek sözde; "hı hı", "evet", "tamam" gibi onay sesleri kesmez (sozkesme.h)
+//   1 (2.9.5): her sözde; Nova'nın kendi araya girmelerini ve onaylara verdiği tepkiyi de kesiyordu
+//   0 (2.9.6): hiç; karar modelde. 22 Kasım 16:57 kaydında model 8 sözün 4'ünde 2-4 sn devam etti, ağ takılınca
+//      tampon 1,3-4 sn'ye çıktı; Nova geç susuyordu.
+#ifndef GPTLIVE_DEVICE_CUT
+#define GPTLIVE_DEVICE_CUT 2
+#endif
+// Sesli araya girmede (kesmede) hoparlörün yumuşak sönümleme süresi (ms; 0 = anında kes)
+#ifndef BARGE_FADE_MS
+#define BARGE_FADE_MS 80
+#endif
+// Hibrit hızlı kesme (2.9.25): Nova konuşurken kesintisiz net söz bu süreyi (ms) aşarsa döküm beklenmeden
+// yumuşakça kesilir; kısa "hı hı" / "okay" (200-350 ms) kesilmez. 0 = kapalı (hep dökümü bekler).
+#ifndef GPTLIVE_FAST_CUT_MS
+#define GPTLIVE_FAST_CUT_MS 550
+#endif
+// 2.9.28: söz EchoGate::net ile başladıktan sonra yankı silme çıkışı eşiğin bu kadar dB üstündeyse sözün devamı
+// sayılır (echo_math.h NetSozSayac). Sızan yankı eşiğin 0-5 dB üstünde, araya giren kullanıcı 15-25 dB.
+#define ECHO_FAST_DEVAM_DB    5.0f
+// Üst üste konuşmada model sözün gelişinden sonra en çok bu kadar ms daha ses yolladıysa "sustu" sayılır
+// (kayıttaki "üst üste N (model sustu M)" için; davranışı değiştirmez).
+#define GPTLIVE_OVERLAP_STOP_MS 1200
+// Yankı koruması (2.9.11, sozkesme.h SonSozler): Nova konuşurken gelen "kullanıcı sözü" Nova'nın son bu kadar ms'de
+// söylediği kelimelerin tekrarıysa (kendi sesi yazıya dökülmüş) cihaz Nova'yı kesmez. 0 = kapalı.
+#ifndef GPTLIVE_YANKI_PENCERE_MS
+#define GPTLIVE_YANKI_PENCERE_MS 8000
+#endif
 
 // ---------- Sesle oturum kapatma ----------
 // Kullanıcının sözünün yazısında bunlardan biri geçerse cihaz, Nova'nın cevabı bitince oturumu kendisi
@@ -309,6 +390,16 @@
 #define HANGUP_COMMANDS  "oturumu kapat", "oturumu bitir", "oturumu sonlandir", "konusmayi bitir", "konusmayi kapat", \
                          "konusmayi sonlandir", "gorusmeyi bitir", "gorusmeyi kapat", "gorusmeyi sonlandir", "uyuyabilirsin", "uykuya gec", \
                          "kapat kendini", "kendini kapat", "kapan artik"
+// "Bekle" (2.9.4): kullanıcı Nova'dan susup beklemesini isterse kısa kapanış ve uyku sayacı LINK_HOLD_MS boyunca
+// işlemez; bu sürede konuşuldukça süre yeniden başlar, sessizlik LINK_HOLD_MS'i bulunca oturum kapanır.
+// Bu olmadan Nova susunca oturum 12 sn sonra kısa kapanışla kapanıyordu. Bedeli: beklenen her dakika ~0,05 $. Kelimenin tamamı eşleşmeli ("bekle" tutar,
+// "beklemek" tutmaz); yazım HANGUP_COMMANDS gibi sadeleştirilmiş.
+#ifndef LINK_HOLD_MS
+#define LINK_HOLD_MS 120000
+#endif
+#define HOLD_PHRASES "bekle", "bekleyin", "beklesene", "bekler misin", "beni bekle", "sus", "susun", "sussana", \
+                     "sessiz ol", "sessiz kal", "sessizde kal", "konusmak yok", "konusulana kadar", "simdi konusma", \
+                     "konusma simdi", "sen konusma", "wait", "hold on", "be quiet"
 // Vedalar: kısa bir sözün sonunda olmalı ("tamam görüşürüz"). Uzun cümlenin ortasındaki "görüşürüz" sayılmaz.
 #define HANGUP_FAREWELLS "gorusuruz", "gorusmek uzere", "hosca kal", "hoscakal", "iyi geceler", "bay bay", "bye bye", "kendine iyi bak"
 // Nova'nın kendi vedası: kısa cevabı (en çok NOVA_BYE_MAX_WORDS kelime) bunlardan birini içeriyorsa cevap
@@ -328,6 +419,31 @@
 // Sunucudan gelen tek bir mesajın sığacağı tampon (PSRAM) ve gönderme tamponu
 #define WS_RX_BYTES        (256 * 1024)
 #define WS_TX_BYTES        (48 * 1024)   // GPT-Live'ın açılış mesajı kişilik + hafıza + konuşma geçmişi + araçları taşır
+
+// ---------- WebRTC (Aşama 4, 2.9.20; yalnızca ESP-IDF'in NOVA_RTC derlemesi, tasima_rtc.cpp) ----------
+// 2.9.24: kodlama çekirdek 0'da, çözme ayrı görevle çekirdek 1'de (yankı silme 5 ve çalma 6'nın altında, öncelik 4);
+// böylece kodlama gelen sesi bekletmez, çekirdek 0 darboğazı ve 650 ms ön tampon / ekran takılması kalkar.
+#define RTC_OPUS_CEKIRDEK     0
+#define RTC_OPUS_ONCELIK      5
+#define RTC_OPUS_COZ_CEKIRDEK 1
+#define RTC_OPUS_COZ_ONCELIK  4
+#define RTC_OPUS_COZ_YIGIN    (16 * 1024)   // PSRAM yedeği (oturumda ~8,7 KB kullanılıyor)
+#define RTC_OPUS_COZ_IC_YIGIN (14 * 1024)   // iç RAM'de çözme yığını (2.9.25; yer kalırsa iç RAM'e alınır)
+#ifndef RTC_PREBUF_MS
+#define RTC_PREBUF_MS         180           // WebRTC başlangıç ön tamponu (UDP; TCP'nin 300 ms'ine gerek yok)
+#endif
+#define RTC_OPUS_BIT_HIZI     32000    // 2.9.22: 24000'den (giden ~4 KB/sn; WebSocket'te ~32 KB/sn); kodlama süresi bit hızına pek bağlı değil
+// 2.9.22: 02:42 kaydında yığın PSRAM'deyken sesli çerçeve 12,3 ms / 20 ms, çözme 3,6-4,1 ms (Espressif'in tablosunda
+// 48 kHz stereo çözme ~1,2 ms). Yığın, yankı silme kurulduktan sonra iç RAM'e alınır; iç RAM'de bu kadar kalmayacaksa
+// PSRAM'de (40 KB) kalır. Karmaşıklık 0'da kullanılan ~22 KB (karmaşıklık 1'de ~23 KB); karmaşıklık artarsa bunu da artır.
+#define RTC_OPUS_IC_YIGIN     (26 * 1024)
+#define RTC_OPUS_IC_PAY       (35 * 1024)   // yığından sonra iç RAM'de en az bu kadar boş kalmalı (WiFi, oturum dalgalanması)
+#define RTC_OPUS_NEFES_MS     15            // Opus görevi bu kadar aralıksız çalışınca 1-2 ms bırakır (02:42: çekirdek 0 kilitlendi)
+#define RTC_OPUS_KARMASIKLIK  0        // 2.9.21: 1'de sesli çerçeve ort. 13,6 ms / 20 ms (02:11 kaydı; 3'te 10-15 ms, deneme 0.5)
+#define RTC_OPUS_FEC          0        // 2.9.21: kapalı (kodlamaya ikinci, düşük hızlı bir kopya ekliyor; esp_peer NACK'le yeniden gönderiyor)
+#define RTC_SESSIZ_ONBELLEK   3        // art arda bu kadar sıfır çerçeve kodlanınca sonrakiler son paketin kopyası (kodlanmaz)
+#define RTC_KURULUM_MS        9000     // SDP cevabından session.started'a en çok (deneme programında 2,5 sn)
+#define RTC_DURUM_MS          30000    // oturumda "[rtc] durum" satırı aralığı
 
 // ---------- Hafıza ve zamanlayıcılar (hafiza.cpp) ----------
 #define HAFIZA_MAX_NOT     60       // kalıcı not sayısı (her oturumda talimata eklenir)
@@ -367,11 +483,28 @@
 #define GUNDEM_YOKLA_MS    10000                           // sonucu yoklama aralığı
 #define GUNDEM_YOKLA_MAX   24                              // ~4 dk sonra vazgeçilir
 
+// ---------- Oda ısı ölçeri (2.9.4) ----------
+// Xiaomi LYWSD03MMC'nin Bluetooth yayınları (isiolcer.h). Ölçer pvvx yazılımıyla (BTHome v2, şifresiz) okunur;
+// Xiaomi'nin kendi yazılımında değerler şifreli. Tarama boştayken ISIOLCER_TEKRAR_MS'de bir yapılır ve
+// ISIOLCER_SURE_MS sürer; bu sırada "Hey Nova" duyulmaz (uyandırma motoru iç RAM'i Bluetooth'a bırakır).
+// Sayfadan "/oda" yazılırsa hemen taranır.
+// BEDELİ: Bluetooth derlenince denetleyicinin ROM yamaları iç RAM'e (IRAM) yerleşir; tarama yapılmasa da
+// iç RAM ~23 KB azalır (derleme ölçümü, 2.9.4: yığın başlangıcı 23.520 bayt ileri kaydı). Bu yüzden şimdilik
+// kapalı: 2.9.4'ün aşama aşama RAM ölçümü oturumdaki payı gösterince açılması kararlaştırılacak.
+// 1 yapılırsa açılır; 0'da Bluetooth hiç derlenmez ve belleği açılışta sisteme geri verilir.
+#ifndef ISIOLCER_ACIK
+#define ISIOLCER_ACIK       0
+#endif
+#define ISIOLCER_SURE_MS    6000
+#define ISIOLCER_TEKRAR_MS  (10UL * 60UL * 1000UL)
+#define ISIOLCER_ESKI_MS    (45UL * 60UL * 1000UL)     // bundan eskisi modele verilmez
+#define ISIOLCER_MIN_IC_RAM (48 * 1024)                // Bluetooth kurulmadan önce en az bu kadar boş iç RAM
+
 // ---------- Boşta güç ----------
 // Uykudayken (yalnızca "Hey Nova" dinlenirken) bu kadar süre sonra ekran kısılır ve WiFi güç tasarrufuna
 // geçer; uyanınca ikisi de geri gelir. 0 yapılırsa kapalı.
 #define BOSTA_KIS_MS       30000
-#define BOSTA_PARLAKLIK    3        // % (0 = ekran kapalı)
+#define BOSTA_PARLAKLIK    24       // % (0 = ekran kapalı; 2.9.27: 3 -> 24, uyku saati rahat okunsun)
 #define BOSTA_WIFI_UYKU    1
 
 // ---------- Sesle ses ayarı (yerel yedek) ----------

@@ -1,0 +1,28 @@
+# Nova V2 — ESP-IDF projesi (Aşama 1, derleme düzeni A): nova_live'ın kaynakları + Arduino çekirdeği bileşen olarak.
+# Davranış Arduino IDE derlemesiyle aynı olmalı; WebRTC yok. Bileşenler (Arduino 3.3.12, esp-sr 2.5.3, mdns 1.13.1,
+# Adafruit kütüphaneleri) NOVA_BILESEN klasöründe: derleme_araclari/idf_nova/kur.sh hazırlar.
+cmake_minimum_required(VERSION 3.16)
+if(NOT DEFINED ENV{NOVA_BILESEN})
+  message(FATAL_ERROR "NOVA_BILESEN ortam değişkeni bileşen klasörünü göstermeli (derleme_araclari/idf_nova/kur.sh)")
+endif()
+set(EXTRA_COMPONENT_DIRS $ENV{NOVA_BILESEN})
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+# Arduino IDE'nin kart menüsünden gelen tanımlar (ESP32S3 Dev Module, OPI PSRAM, USB "Hardware CDC", CDC açılışta kapalı)
+idf_build_set_property(COMPILE_OPTIONS "-DBOARD_HAS_PSRAM" APPEND)
+idf_build_set_property(COMPILE_OPTIONS "-DARDUINO_USB_MODE=1" APPEND)
+idf_build_set_property(COMPILE_OPTIONS "-DARDUINO_USB_CDC_ON_BOOT=0" APPEND)
+idf_build_set_property(COMPILE_OPTIONS "-DARDUINO_USB_MSC_ON_BOOT=0" APPEND)
+idf_build_set_property(COMPILE_OPTIONS "-DARDUINO_USB_DFU_ON_BOOT=0" APPEND)
+idf_build_set_property(COMPILE_OPTIONS "-DARDUINO_PARTITION_" APPEND)
+# Tools > Core Debug Level: None (Arduino IDE bunu çekirdeğe ve kütüphanelere de veriyor; yoksa log_e satırları kayda düşer)
+idf_build_set_property(COMPILE_OPTIONS "-DCORE_DEBUG_LEVEL=0" APPEND)
+# Uygulama tanımındaki sürüm: nova_live/config.h'deki FW_VERSION + "-idf" (kayıtta ve bölüm bilgisinde hangi
+# derlemenin çalıştığı görünsün)
+file(STRINGS ${CMAKE_CURRENT_LIST_DIR}/../nova_live/config.h nova_surum REGEX "^#define FW_VERSION")
+string(REGEX MATCH "\"([^\"]+)\"" nova_surum "${nova_surum}")
+if(DEFINED ENV{NOVA_RTC})
+  set(PROJECT_VER "${CMAKE_MATCH_1}-idf-rtc")   # WebRTC derlemesi (Aşama 4)
+else()
+  set(PROJECT_VER "${CMAKE_MATCH_1}-idf")
+endif()
+project(nova_idf)

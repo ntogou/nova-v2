@@ -1,0 +1,5 @@
+# Aday (kartta denenmedi): sabit değişkenlerin bir kısmı iç RAM yerine PSRAM'e. SPIRAM_TRY_ALLOCATE_WIFI_LWIP açık
+# olduğu için ESP-IDF WiFi ve lwIP'nin sabit değişkenlerini kendi bağlayıcı kurallarıyla PSRAM'e koyuyor (~15 KB);
+# WebRTC derlemesinde main/rtc_psram.lf esp_peer ve SRTP'ninkileri de (~5 KB). Espressif'in desteklediği ayar;
+# bedeli bu değişkenlere erişimin PSRAM hızında olması. Açmadan önce kartta ağ hızı ve kararlılık ölçülmeli.
+CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y

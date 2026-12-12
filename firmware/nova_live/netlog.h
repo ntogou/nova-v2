@@ -26,6 +26,18 @@ class TeeLog : public Print {
  public:
   size_t write(uint8_t c) override { return write(&c, 1); }
   size_t write(const uint8_t *buf, size_t n) override;
+  // 2.9.9: Print::println(yazı) iki ayrı yazma yapar (yazı + satır sonu); arada başka görevin satırı girip
+  // kayıtta satırlar iç içe geçiyordu. Kısa satırlar tek parça yazılır.
+  using Print::println;
+  size_t println(const char *s) {
+    size_t n = s ? strlen(s) : 0;
+    char b[192];
+    if (n + 2 > sizeof(b)) return write((const uint8_t *)s, n) + write((const uint8_t *)"\r\n", 2);
+    memcpy(b, s, n);
+    b[n] = '\r';
+    b[n + 1] = '\n';
+    return write((const uint8_t *)b, n + 2);
+  }
 };
 extern TeeLog Log;
 
@@ -39,6 +51,14 @@ struct NetOtaHooks {
 struct NetPanelHooks {
   size_t (*durum)(char *out, size_t cap) = nullptr;                                // JSON yazar, uzunluğu döner (0: yazılamadı)
   void (*arac)(const char *ad, const char *argsJson, char *out, size_t cap) = nullptr;
+  // Teşhis kaydı (2.9.6): /kayit.wav?k=model|ham|ref|aec|hepsi. Dondur: örnek sayısı (0: kayıt yok).
+  uint32_t (*kayitDondur)() = nullptr;
+  size_t (*kayitOku)(int iz, uint32_t bas, int16_t *out, size_t n) = nullptr;   // iz -1: dört kanal yan yana
+  void (*kayitBirak)() = nullptr;
+  // Uyandırma örneği (2.9.31): /uyanma.wav. ornekAl: bitmiş kaydın örnek sayısı (0: yok), verisi ve dosya adı.
+  // ornekIndi: indirme bitti (tampon bir sonraki oturumda bırakılabilir).
+  uint32_t (*ornekAl)(const int16_t **veri, char *ad, size_t cap) = nullptr;
+  void (*ornekIndi)() = nullptr;
 };
 void netSetPanel(const NetPanelHooks &h); // netStart'tan önce; verilmezse sayfa "bakım kipi" gösterir
 

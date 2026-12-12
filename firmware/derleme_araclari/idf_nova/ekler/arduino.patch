@@ -1,0 +1,23 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 4629d30..2b5b52d 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -143,6 +143,8 @@ set(ARDUINO_LIBRARY_BluetoothSerial_SRCS
+ 
+ set(ARDUINO_LIBRARY_Console_SRCS libraries/Console/src/Console.cpp)
+ set(ARDUINO_LIBRARY_Console_REQUIRES console)
++# Nova (Aşama 1): bileşen yöneticisi kapalı; mdns registry yerine esp-protocols'tan, ESPmDNS ona bağlanır
++set(ARDUINO_LIBRARY_ESPmDNS_REQUIRES mdns)
+ 
+ set(ARDUINO_LIBRARY_DNSServer_SRCS libraries/DNSServer/src/DNSServer.cpp)
+ 
+@@ -441,6 +443,9 @@ if(IDF_TARGET STREQUAL "esp32" OR IDF_TARGET STREQUAL "esp32s2" OR IDF_TARGET ST
+   list(APPEND requires esp_driver_touch_sens)
+ endif()
+ 
++# Nova (Aşama 1): main bileşeni REQUIRES listesini açıkça verdiği için ESP-IDF tüm bileşenleri otomatik eklemiyor;
++# Arduino çekirdeğinin herkese açık başlıklarının (IPAddress.h, WiFi) istediği bileşenler burada açıkça yazılı.
++list(APPEND requires esp_netif esp_wifi esp_event lwip)
+ idf_component_register(INCLUDE_DIRS ${includedirs} PRIV_INCLUDE_DIRS ${priv_includes} SRCS ${srcs} REQUIRES ${requires} PRIV_REQUIRES ${priv_requires})
+ 
+ if(NOT CONFIG_FREERTOS_HZ EQUAL 1000 AND NOT "$ENV{ARDUINO_SKIP_TICK_CHECK}")
