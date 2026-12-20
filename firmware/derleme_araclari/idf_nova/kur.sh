@@ -79,6 +79,10 @@ rm -rf esp_new_jpeg && mkdir -p esp_new_jpeg/lib && cp "$H/ekler/esp_new_jpeg/CM
 # Adafruit kütüphaneleri: kaynaklar bilgisayardaki Arduino kütüphanelerinden, CMakeLists ekler/'den
 ada() {  # ada <bileşen adı> <kütüphane klasörü>
   rm -rf "$1" && cp -r "$LIB/$2" "$1" && cp "$H/ekler/$1/CMakeLists.txt" "$1/"
+  # GFX 1.x kaynakları kökte (2.0.0'da src/ altında): CMakeLists o düzene çevrilir (WSL'deki 1.13.0, 30 Kasım)
+  if grep -q '"src/' "$1/CMakeLists.txt" && [ ! -d "$1/src" ]; then
+    sed -i 's#"src/#"#g; s#INCLUDE_DIRS "src"#INCLUDE_DIRS "."#' "$1/CMakeLists.txt"
+  fi
   echo "  $1: $(grep '^version' "$1/library.properties" | cut -d= -f2)"
 }
 echo "Adafruit:"
