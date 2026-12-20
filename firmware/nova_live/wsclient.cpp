@@ -129,6 +129,7 @@ bool WsClient::send(uint8_t opcode, size_t len) {
     return false;
   }
   txMsgs++;
+  txBytes += (uint32_t)(hl + len);
   return true;
 }
 

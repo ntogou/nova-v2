@@ -9,6 +9,7 @@
 #include "rtc_govde.h"
 #include "play_engine.h"
 #include "uyanma_ornek.h"
+#include "ees475_kosucu.h"
 #include <math.h>
 #include <string>
 #include <vector>
@@ -52,7 +53,8 @@ struct FakeServer : WsTransport {
       CHECK(m.find("\"session.start\"") != std::string::npos, "ilk mesaj session.start degil: %.120s", m.c_str());
       {
         // Ses hızı: normalde GPTLIVE_AUDIO_RATE, kötü ağ kipinde 16000 (2.9.8)
-        lastRate = m.find("\"rate\":16000") != std::string::npos ? 16000 : m.find("\"rate\":24000") != std::string::npos ? 24000 : 0;
+        lastRate = m.find("\"rate\":16000") != std::string::npos ? 16000 : m.find("\"rate\":24000") != std::string::npos ? 24000
+                 : m.find("\"audio/pcmu\"") != std::string::npos ? 8000 : 0;   // 2.9.34: G.711
         CHECK(lastRate != 0, "kurulumda ses hizi yok");
       }
       push("{\"type\":\"session.started\",\"session\":{\"id\":\"s1\"}}");
@@ -288,8 +290,37 @@ static void novaSpeaks(int ms, const char *userText = nullptr, int userAt = 500)
   }
 }
 
+// EES475 test kipi (2.9.34): koşucu ve sahte ortamı
+static ees475::Kosucu kos;
+static std::vector<std::string> eesSatir, eesBilgi;
+static int eesBitti = 0, eesYol = -1;
+static bool tkKipi() { return kos.aktif(); }
+static int tkSes(int16_t *f, size_t n, bool b) { return kos.ses(f, n, b); }
+static void tkOlay(int o, uint32_t d, const char *y) { kos.olay(o, d, y); }
+static uint32_t eesOrnek(int i) { return i < 3 ? 16000 : 0; }          // 1 sn'lik cümleler, s01..s03
+static const char *eesKonusan(int) { return "kisi"; }
+static bool eesOku(int, uint32_t ilk, int16_t *o, size_t n) {
+  for (size_t k = 0; k < n; k++) o[k] = (int16_t)lrintf(3000.0f * sinf(2 * 3.14159265f * 440.0f * (ilk + k) / 16000.0f));
+  return true;
+}
+static bool eesHazirla(int y) {
+  eesYol = y;
+  if (y == ees475::Y_OPUS) return false;                                  // masaüstünde WebRTC yok: atlanmalı
+  gptlive::setBicim(y == ees475::Y_G711 ? gptlive::BICIM_G711 : y == ees475::Y_PCM16 ? gptlive::BICIM_PCM16 : gptlive::BICIM_PCM24);
+  return true;
+}
+static bool eesBosta() { return linkState() == LINK_IDLE; }
+static ees475::Sayac eesSayac() { ees475::Sayac s; linkSayaclar(&s.giden, &s.gelen, &s.kodUs, &s.kodMs); return s; }
+static uint64_t sahteUs = 0;
+static uint64_t eesUs() { return sahteUs += 25; }     // her okumada 25 µs: kodlama 25 µs / 80 ms parça
+static uint32_t eesRam() { return 150; }
+static void eesSatirYaz(const char *j) { eesSatir.push_back(j); printf("  [ees475] %s\n", j); }
+static void eesBilgiYaz(const char *b) { eesBilgi.push_back(b); printf("  [ees475] %s\n", b); }
+static void eesBittiF() { eesBitti++; }
+
 int main() {
   LinkHooks h;
+  h.testKipi = tkKipi; h.testSes = tkSes; h.testOlay = tkOlay; h.usNow = eesUs;
   h.nowMs = hookNow; h.rnd = hookRnd; h.idle = hookIdle; h.systemText = hookSys; h.bigAlloc = hookAlloc;
   h.wakeArm = fakeWakeArm; h.wakeFeed = fakeWakeFeed; h.readyChime = fakeChime; h.beforeConnect = fakeBeforeConnect;
   h.usage = fakeUsage;
@@ -856,14 +887,14 @@ int main() {
     CHECK(srv.setups == s0, "ag normalken baglanti yenilendi");
     srv.noPong = true;
     run(8000);
-    CHECK(srv.setups == s0 + 1, "tikali agda baglanti yenilenmedi (%d)", srv.setups - s0);
+    CHECK(srv.setups == (int)s0 + 1, "tikali agda baglanti yenilenmedi (%d)", srv.setups - s0);
     CHECK(srv.lastSetup.find("Yarın hava nasıl") != std::string::npos, "yeni oturuma gecmis tasinmadi");
     CHECK(srv.lastRate == 16000 && logHas("kötü ağ kipi: Nova'nın sesi 16 kHz'e indi"), "kotu ag kipine gecmedi (hiz %d)", srv.lastRate);
     CHECK(chimes == c0, "yenilemede hazir sesi caldi");
     CHECK(logHas("bağlantı yenileniyor"), "yenileme kayitta yok");
     CHECK(runUntil(LINK_LISTEN, 4000), "yenilemeden sonra dinlemeye donmedi");
     run(15000);                                  // ağ hâlâ tıkalı: bekleme süresi dolmadan yeniden yenilemez
-    CHECK(srv.setups == s0 + 1, "bekleme suresinde yine yenilendi (%d)", srv.setups - s0);
+    CHECK(srv.setups == (int)s0 + 1, "bekleme suresinde yine yenilendi (%d)", srv.setups - s0);
     srv.noPong = false;
     // 16 kHz'te gelen ses 24 kHz'e çevrilip çalınır
     size_t sb = spkBytes;
@@ -1695,6 +1726,120 @@ int main() {
     linkTasimaIste(nullptr);
     run(30);
     CHECK(strcmp(linkTasimaAdi(), "websocket") == 0, "linkTasimaIste(nullptr) websocket'e donmedi");
+  }
+
+  {
+    printf("Test 38: EES475 test kipi (koşucu + link): cümle gider, cevap ölçülür, satır yazılır, oturum kapanır\n");
+    linkSleep();
+    run(2000);
+    ees475::Ortam O;
+    O.ms = hookNow; O.cumleOrnek = eesOrnek; O.cumleKonusan = eesKonusan; O.cumleOku = eesOku; O.yolHazirla = eesHazirla;
+    O.uyandir = linkWake; O.uyut = linkSleep; O.bosta = eesBosta; O.sayac = eesSayac; O.ramKb = eesRam;
+    O.satir = eesSatirYaz; O.bilgi = eesBilgiYaz; O.bitti = eesBittiF; O.bellek = hookAlloc;
+    CHECK(kos.kur(O), "kosucu bellegi");
+    // Sunucu: her cümle bitince (koşucu "cevap bekleniyor"a geçince) döküm + 1 sn sesli cevap
+    auto kosuSur = [&](uint32_t ms) {
+      uint32_t end = fakeNow + ms;
+      int cevaplanan = -1;
+      while ((int32_t)(fakeNow - end) < 0 && (kos.aktif() || cevaplanan < 0)) {
+        kos.adim();
+        int anahtar = kos.yol() * 100 + kos.cumle();
+        if (kos.durum() == ees475::Kosucu::K_CEVAP && cevaplanan != anahtar) {
+          cevaplanan = anahtar;
+          srv.push("{\"type\":\"session.input_transcript.delta\",\"delta\":\"Merhaba \\\"Nova\\\"\"}");
+          run(200);
+          srv.push("{\"type\":\"session.input_transcript.delta\",\"delta\":\" çiçekçi\"}");
+          srv.push("{\"type\":\"session.output_transcript.delta\",\"delta\":\"Tamam.\"}");
+          srv.push("{\"type\":\"session.output_audio.delta\",\"delta\":\"" + loudAudio(100) + "\"}");
+          run(30);
+          fakePlayStart = true;
+          for (int t = 0; t < 9; t++) { srv.push("{\"type\":\"session.output_audio.delta\",\"delta\":\"" + loudAudio(100) + "\"}"); run(100); kos.adim(); }
+          continue;
+        }
+        linkLoop();
+        fakeNow += linkState() == LINK_IDLE ? 20 : 3;
+      }
+    };
+    size_t s0 = srv.setups;
+    int am0 = srv.audioMsgs;
+    eesSatir.clear();
+    ees475::Ayar a;
+    a.yol = ees475::Y_PCM24;
+    a.cumleN = 2;
+    snprintf(a.kosul, sizeof(a.kosul), "bw_100k");
+    kos.baslat(a);
+    kosuSur(60000);
+    CHECK(!kos.aktif() && eesBitti == 1, "kosu bitmedi (%s)", kos.kipAdi());
+    CHECK(eesSatir.size() == 2, "satir sayisi %zu", eesSatir.size());
+    CHECK(srv.setups == (int)s0 + 1, "tek oturum acilmali (%zu)", srv.setups - s0);
+    CHECK(srv.lastSetup.find("delegation") == std::string::npos && srv.lastSetup.find("\"input\"") == std::string::npos,
+          "test kipinde arka model ve gecmis olmamali: %.200s", srv.lastSetup.c_str());
+    CHECK(srv.lastRate == 24000, "pcm24 hizi %d", srv.lastRate);
+    CHECK(srv.audioMsgs - am0 == 26, "cumle sesi %d parca (beklenen 2 x 13; mikrofon gitmemeli)", srv.audioMsgs - am0);
+    CHECK(linkState() == LINK_IDLE, "test sonunda oturum kapanmali");
+    if (eesSatir.size() == 2) {
+      const std::string &j = eesSatir[0];
+      CHECK(j.find("\"yol\":\"ws_pcm_24k\"") != std::string::npos && j.find("\"kosul\":\"bw_100k\"") != std::string::npos &&
+            j.find("\"cumle\":\"s01\"") != std::string::npos && j.find("\"konusan\":\"kisi\"") != std::string::npos &&
+            j.find("\"kbps\":384") != std::string::npos, "alanlar: %s", j.c_str());
+      CHECK(j.find("\"transkript\":\"Merhaba \\\"Nova\\\" çiçekçi\"") != std::string::npos, "transkript: %s", j.c_str());
+      CHECK(j.find("\"hata\"") == std::string::npos, "hata olmamali: %s", j.c_str());
+      // Sayaçlar: giden ~ 13 x 64 KB/sn'lik 80 ms parçası + sessizlik; kodlama 25 µs / 80 ms = 0,006 ms / 20 ms
+      double giden = -1, gelen = -1, kod = -1;
+      size_t q = j.find("\"giden_kbs\":");
+      if (q != std::string::npos) giden = atof(j.c_str() + q + 12);
+      q = j.find("\"gelen_kbs\":");
+      if (q != std::string::npos) gelen = atof(j.c_str() + q + 12);
+      q = j.find("\"kodlama_ms\":");
+      if (q != std::string::npos) kod = atof(j.c_str() + q + 13);
+      CHECK(giden > 30 && giden < 80 && gelen > 1 && fabs(kod - 0.00625) < 0.001, "sayaclar: giden %.2f gelen %.2f kodlama %.4f", giden, gelen, kod);
+      long ilk = -9, paket = -9;
+      size_t p = j.find("\"ilk_ses_ms\":");
+      if (p != std::string::npos) ilk = atol(j.c_str() + p + 13);
+      p = j.find("\"ilk_paket_ms\":");
+      if (p != std::string::npos) paket = atol(j.c_str() + p + 15);
+      CHECK(paket >= 200 && paket < 400 && ilk >= paket && ilk < paket + 100, "ilk_paket %ld, ilk_ses %ld", paket, ilk);
+      CHECK(eesSatir[1].find("\"cumle\":\"s02\"") != std::string::npos, "ikinci satir: %s", eesSatir[1].c_str());
+    }
+
+    printf("  hepsi: dört yol sırayla (WebRTC masaüstünde yok: atlanır), G.711 kurulumu audio/pcmu\n");
+    eesSatir.clear();
+    a.yol = ees475::Y_HEPSI;
+    a.cumleN = 1;
+    a.ilkCumle = 2;
+    kos.baslat(a);
+    kosuSur(120000);
+    CHECK(!kos.aktif() && eesBitti == 2, "hepsi bitmedi");
+    CHECK(eesSatir.size() == 3, "hepsi: %zu satir (beklenen 3)", eesSatir.size());
+    if (eesSatir.size() == 3) {
+      CHECK(eesSatir[0].find("ws_pcm_24k") != std::string::npos && eesSatir[1].find("ws_pcm_16k") != std::string::npos &&
+            eesSatir[2].find("ws_g711_8k") != std::string::npos && eesSatir[2].find("\"cumle\":\"s03\"") != std::string::npos,
+            "yol sirasi");
+      CHECK(eesSatir[2].find("\"kbps\":64") != std::string::npos, "g711 kbps");
+      for (auto &j : eesSatir) CHECK(j.find("\"hata\"") == std::string::npos, "hepsi: hata olmamali: %s", j.c_str());
+    }
+    CHECK(srv.lastRate == 8000 && srv.lastSetup.find("audio/pcmu") != std::string::npos, "son oturum G.711 olmali");
+    bool atlandi = false;
+    for (auto &b : eesBilgi) if (b.find("webrtc_opus_16k hazırlanamadı") != std::string::npos) atlandi = true;
+    CHECK(atlandi, "webrtc atlanmali");
+
+    printf("  yüklenmemiş cümle ve durdurma\n");
+    eesSatir.clear();
+    a.yol = ees475::Y_PCM16;
+    a.ilkCumle = 5;
+    a.cumleN = 2;
+    kos.baslat(a);
+    kos.adim();
+    CHECK(!kos.aktif() && eesBitti == 3, "yuklenmemis cumlelerle baslamamali");
+    a.ilkCumle = 0;
+    kos.baslat(a);
+    for (int i = 0; i < 4000 && kos.durum() != ees475::Kosucu::K_CALIYOR; i++) { kos.adim(); linkLoop(); fakeNow += 3; }
+    CHECK(kos.durum() == ees475::Kosucu::K_CALIYOR, "cumle baslamadi (%s)", kos.kipAdi());
+    kos.durdur();
+    kos.adim();
+    CHECK(!kos.aktif() && eesBitti == 4 && eesSatir.empty(), "durdurma");
+    CHECK(runUntil(LINK_IDLE, 3000), "durdurunca oturum kapanmali");
+    gptlive::setBicim(GPTLIVE_AUDIO_RATE == 16000 ? gptlive::BICIM_PCM16 : gptlive::BICIM_PCM24);
   }
 
   printf("\nSONUC: %s (%d hata)\n", fails ? "BASARISIZ" : "GECTI", fails);

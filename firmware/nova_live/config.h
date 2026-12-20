@@ -2,7 +2,7 @@
 // Pin haritası 10 Ekim 2026'da lehimlenen haliyle.
 #pragma once
 
-#define FW_VERSION "2.9.33"   // 2.9.33 (4 Aralık): özel "Hey Nova" modeli (microWakeWord, yapay sesle eğitilmiş v3); 2.9.32: ekran DMA çökmesi düzeltildi; 2.9.31: uyandırma örneği kaydı
+#define FW_VERSION "2.9.34"   // 2.9.34 (16 Aralık): EES475 test kipi (G.711, ses biçimi seçimi, Opus ayarı, cümle deposu, ölçüm kaydı, NovaTest); 2.9.33 (4 Aralık): özel "Hey Nova" modeli (microWakeWord, yapay sesle eğitilmiş v3); 2.9.32: ekran DMA çökmesi düzeltildi; 2.9.31: uyandırma örneği kaydı
 
 // ---------- Pinler ----------
 // Sağ amfi (MAX98357A)

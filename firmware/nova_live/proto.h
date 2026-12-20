@@ -100,6 +100,9 @@ struct Provider {
   // Kötü ağ kipi (2.9.8): ses biçimini küçült (GPT-Live: 24 -> 16 kHz). Sonraki kurulumda geçerli. Yoksa nullptr.
   void   (*setLowRate)(bool on);
   bool   (*lowRate)();
+  // 2.9.34: gelen bir mesajın açılacağı en çok PCM (24 kHz), protoMaxAudioBytes'in iki katı cinsinden
+  // (24 kHz: 2, 16 kHz: 3, G.711 8 kHz: 12). Yoksa nullptr (lowRate'e bakılır).
+  int    (*rxKat2)();
 };
 
 // Bu uzunluktaki bir mesajdan en çok kaç bayt ses çıkabileceği (tampon yer kontrolü için)

@@ -63,3 +63,10 @@ class TasimaRtc : public Tasima {
  private:
   Tasima *ws_ = nullptr;   // yalnızca gönderme tamponu için
 };
+
+// 2.9.34 (EES475): Opus bit hızı (6000-64000 b/sn) ve karmaşıklık (0-10); sonraki oturumun başında uygulanır.
+// Varsayılan config.h'deki RTC_OPUS_BIT_HIZI / RTC_OPUS_KARMASIKLIK. Karmaşıklık > 1'de kodlama görevinin yığını
+// PSRAM'de 64 KB (iç RAM'deki 26 KB'ın yetip yetmediği ölçülmedi); oturum sonunda "[rtc] ... yığında en az N B boş".
+void rtcOpusAyarla(int bitHizi, int karmasiklik);
+int rtcOpusBit();
+int rtcOpusKar();

@@ -105,6 +105,18 @@ input[type=range]{accent-color:var(--bakir);width:100%;margin:0}
 <section style="--o:5"><h2>ALARM VE ZAMANLAYICI</h2><div class="liste" id="alarmlar"></div>
 <div class="satir" id="af" hidden><label for="as" class="gizli">Saat</label><input id="as" type="time" value="08:00"><label for="ae" class="gizli">Etiket</label><input id="ae" type="text" placeholder="ne için?" autocomplete="off"><button class="ikinci" id="akur">Kur</button></div>
 <button class="cerc" id="aac" style="align-self:flex-start">Alarm kur</button></section>
+<section style="--o:14" id="ees"><div class="bas"><h2>EES475 TEST</h2><span class="sur" id="eesK"></span></div>
+<div class="sur" style="font-family:var(--f)" id="eesS">–</div>
+<div class="ayar"><div>Yol</div><div class="seg" id="eesY" style="grid-template-columns:repeat(5,minmax(0,1fr))"><button data-v="ws_pcm_24k">PCM 24</button><button data-v="ws_pcm_16k">PCM 16</button><button data-v="ws_g711_8k">G.711</button><button data-v="webrtc_opus_16k">Opus</button><button data-v="hepsi">Dördü</button></div></div>
+<div class="ayar"><div>Opus (WebRTC)</div><div class="satir"><label for="eesOb" class="gizli">Opus bit hızı</label><select id="eesOb"><option>6</option><option>8</option><option>12</option><option>16</option><option>24</option><option>32</option></select><label for="eesOk" class="gizli">Opus karmaşıklık</label><select id="eesOk"><option>0</option><option>1</option><option>3</option><option>5</option><option>10</option></select></div><div class="sur" style="font-family:var(--f)">kb/sn · karmaşıklık</div></div>
+<div class="ayar"><div>Koşul ve cümle</div><div class="satir"><label for="eesC" class="gizli">Koşul</label><select id="eesC"></select><label for="eesN" class="gizli">Cümle sayısı</label><select id="eesN"></select></div></div>
+<div class="satir"><button class="ana" id="eesB">Başlat</button><button class="cerc" id="eesD">Durdur</button></div>
+<div class="yan"><div><div>Cümleler</div><div class="sur" style="font-family:var(--f)" id="eesU">–</div></div><button class="ikinci" id="eesUB">Yükle</button></div>
+<input type="file" id="eesF" accept=".wav" multiple hidden>
+<div class="yan"><div><div>Kayıt</div><div class="sur" style="font-family:var(--f)" id="eesR">–</div></div><div class="satir"><button class="ikinci" id="eesI">İndir</button><button class="cerc" id="eesX">Sil</button></div></div>
+<div class="ayar"><div>Ses biçimi (WebSocket, her oturumda)</div><div class="seg" id="eesBc" style="grid-template-columns:repeat(3,minmax(0,1fr))"><button data-v="pcm24">PCM 24 kHz</button><button data-v="pcm16">PCM 16 kHz</button><button data-v="g711">G.711</button></div></div>
+<div class="ayar"><div>Ağ</div><div class="seg" id="eesA" style="grid-template-columns:repeat(2,minmax(0,1fr))"><button data-v="ev">Kayıtlı ağ</button><button data-v="novatest">NovaTest</button></div><div class="sur" style="font-family:var(--f)" id="eesAs">–</div></div>
+<div class="sur" style="font-family:var(--f)">Cümleler: data/ref/s01..s20_&lt;konuşan&gt;_16k.wav (hepsi birden seçilebilir). Test sürerken araya girme ve "Hey Nova" kapalı, cevaplar tek kısa cümle. Ölçüm sürerken bu sayfayı kapat: sayfa da aynı ağdan veri çeker. Kayıt data/device/ altına konup log2csv.py ile çevrilir.</div></section>
 </div>
 <div class="sut s3">
 <section style="--o:6"><div class="bas"><h2>GÜNDEM</h2><span class="sur" id="gs"></span></div><div id="gundem"><div class="yok">Henüz gündem çekilmedi.</div></div></section>
@@ -178,6 +190,19 @@ else if(!a)h.append(E('div','haber',s));else{const r=E('div');r.style.cssText='d
 const u=E('div','uc');u.style.marginTop='10px';for(const m of s.matchAll(/(Bugün|Yarın|[A-ZÇĞİÖŞÜ][a-zçğıöşü]+): (-?\d+)–(-?\d+)°C/g)){const c=E('div');c.append(E('span',null,m[1]),E('span',null,m[2]+'–'+m[3]+'°'));u.append(c)}if(u.children.length)h.append(u)}}
 const U=d.ucret;if(U){const usd=sn=>'~'+fmt(sn/60*U.dkUsd,2)+' $';$('ub').textContent=fmt(U.gunSn/60,1)+' dk · '+usd(U.gunSn);$('ut').textContent=fmt(U.topSn/60,1)+' dk · '+usd(U.topSn);
 const AY=['Ocak','Şubat','Mart','Nisan','Mayıs','Haziran','Temmuz','Ağustos','Eylül','Ekim','Kasım','Aralık'];$('usl').textContent=U.bas?(U.bas%100)+' '+AY[Math.floor(U.bas/100)%100-1]+"'dan beri":'Toplam';$('uo').textContent=U.oturum+' oturum'}
+if(d.ees){const e=d.ees,ak=e.aktif;$('eesK').textContent=ak?e.kip:'';
+$('eesS').textContent=ak?(e.yol+' · '+e.kosul+' · s'+String(e.cumle).padStart(2,'0')+' · '+e.biten+' / '+e.toplam+' kayıt'):(e.bilgi||'Hazır.');
+[...$('eesY').children].forEach(x=>{const on=x.dataset.v==e.ayarYol;x.classList.toggle('on',on);x.setAttribute('aria-pressed',on);x.disabled=ak});
+[...$('eesBc').children].forEach(x=>{const on=x.dataset.v==e.bicim;x.classList.toggle('on',on);x.setAttribute('aria-pressed',on)});
+[...$('eesA').children].forEach(x=>{const on=x.dataset.v==e.ag;x.classList.toggle('on',on);x.setAttribute('aria-pressed',on)});
+$('eesAs').textContent=e.ssid?'Bağlı: '+e.ssid:'Bağlı değil';
+if(!ayni('eesC',e.kosul)&&document.activeElement!==$('eesC')){if(![...$('eesC').options].some(o=>o.value==e.kosul)){const o=E('option',null,e.kosul);o.value=e.kosul;$('eesC').append(o)}$('eesC').value=e.kosul}
+if(document.activeElement!==$('eesN'))$('eesN').value=String(e.cumleN);
+if(document.activeElement!==$('eesOb'))$('eesOb').value=String(e.opusBit);if(document.activeElement!==$('eesOk'))$('eesOk').value=String(e.opusKar);
+for(const id of ['eesC','eesN','eesOb','eesOk','eesX','eesUB'])$(id).disabled=ak;$('eesB').disabled=ak;$('eesD').disabled=!ak;
+const ys=[];for(let i=0;i<20;i++)if(!(e.maske>>i&1))ys.push('s'+String(i+1).padStart(2,'0'));
+$('eesU').textContent=e.yuklu+' / 20 yüklü'+(e.yuklu&&e.yuklu<20?' · eksik: '+ys.slice(0,6).join(' ')+(ys.length>6?' …':''):'');
+$('eesR').textContent=e.kayitSatir+' satır · '+e.kayitKB+' / '+e.kayitKapKB+' KB'}
 const C=d.cihaz||{},sa=Math.floor(d.dk/60),cz=[['Mikrofonlar',C.mik||'–'],['İç RAM',C.icRam+' KB (en büyük blok '+C.blok+' KB)'],['PSRAM',fmt(C.psram/1024,1)+' MB boş'],['Açık kalma',(sa?sa+' sa ':'')+d.dk%60+' dk'],['Depo',C.depo||'–'],['Ekran',C.ekran||'–'],['Taşıma',d.tasima=='webrtc'?'WebRTC':d.tasima=='websocket'?'WebSocket':'–'],['Yazılım',d.v],['Doğum günü','10 Ekim 2026']];
 if(!ayni('cz',cz)){const g=$('cihaz');g.innerHTML='';cz.forEach(([k,v])=>{const c=E('div');c.append(E('span',null,k),E('span',null,v));g.append(c)})}}
 async function durum(){clearTimeout(dT);if(!mesgul){try{const r=await fetch('/durum',{cache:'no-store'});if(r.ok){D=await r.json();ciz()}else if(r.status==401)$('st').textContent='şifre gerekli: sayfayı yenile'}catch(e){ust('Bağlantı yok',"Nova'ya ulaşamıyorum.",'#E8735A',false)}}const canli=D&&D.durum&&D.durum!=='uyku'&&!D.bakim;dT=setTimeout(durum,document.hidden?10000:(canli?5000:2000))}
@@ -225,5 +250,23 @@ mesgul=true;const x=new XMLHttpRequest();x.open('POST','/update?size='+f.size);x
 x.upload.onprogress=e=>{if(e.lengthComputable)$('st').textContent='yükleniyor %'+Math.round(e.loaded*100/e.total)+' ('+f.name+')'};
 x.onload=()=>{mesgul=false;$('st').textContent=x.responseText;bildir(x.responseText);setTimeout(()=>{kayit();durum()},4000)};x.onerror=()=>{mesgul=false;bildir('Yükleme bağlantısı koptu.')};
 const v=new FormData();v.append('firmware',f,f.name);x.send(v);$('st').textContent='yükleniyor…'};
+const KOS=['ref','bw_600k','bw_400k','bw_200k','bw_100k','bw_50k','delay_100ms','delay_200ms','delay_400ms','delay_800ms','jitter_100_20ms','jitter_100_50ms','jitter_100_100ms','loss_1p','loss_3p','loss_5p','loss_10p','combo_loss3p_jit50ms','real_home_wifi','real_hotspot','real_campus'];
+KOS.forEach(k=>{const o=E('option',null,k);o.value=k;$('eesC').append(o)});for(let i=1;i<=20;i++){const o=E('option',null,i+' cümle');o.value=String(i);$('eesN').append(o)}
+function ees(t){return post('/say?t='+encodeURIComponent('/ees '+t)).then(()=>setTimeout(durum,500)).catch(()=>bildir('Gönderilemedi'))}
+[...$('eesY').children].forEach(b=>b.onclick=()=>ees('yol '+b.dataset.v));
+[...$('eesBc').children].forEach(b=>b.onclick=()=>{if(D&&D.durum!=='uyku'){bildir('Ses biçimi yalnızca uykudayken değişir.');return}ees('bicim '+b.dataset.v)});
+[...$('eesA').children].forEach(b=>b.onclick=()=>{if(D&&D.ees&&b.dataset.v==D.ees.ag)return;if(confirm('Nova '+(b.dataset.v=='ev'?'kayıtlı ağa':'NovaTest ağına')+' geçsin mi? Panel bağlantısı kopar; yeni ağda nova.local adresinden açılır.'))ees('ag '+b.dataset.v)});
+$('eesOb').onchange=$('eesOk').onchange=()=>ees('opus '+$('eesOb').value+' '+$('eesOk').value);
+$('eesC').onchange=()=>ees('kosul '+$('eesC').value);$('eesN').onchange=()=>ees('cumle '+$('eesN').value);
+$('eesB').onclick=()=>{if(D&&D.ees&&!D.ees.yuklu){bildir('Önce cümleleri yükle.');return}ees('baslat');bildir('Test başlıyor: '+(D&&D.ees?D.ees.ayarYol+' · '+D.ees.kosul:''))};
+$('eesD').onclick=()=>ees('durdur');
+$('eesI').onclick=()=>{location.href='/ees475/kayit.txt'};
+$('eesX').onclick=()=>{if(confirm('Ölçüm kaydı silinsin mi? Önce indirdiğinden emin ol.'))ees('kayit sil')};
+const EF=$('eesF');$('eesUB').onclick=()=>EF.click();
+EF.onchange=async()=>{const fs=[...EF.files].filter(f=>/^s\d\d_.*_16k\.wav$/i.test(f.name)).sort((a,b)=>a.name<b.name?-1:1);EF.value='';
+if(!fs.length){bildir('16 kHz cümle dosyalarını seç: s01_<konuşan>_16k.wav … s20_<konuşan>_16k.wav');return}
+mesgul=true;let ok=0,hata='';for(let i=0;i<fs.length;i++){const f=fs[i];$('eesU').textContent='yükleniyor '+(i+1)+' / '+fs.length+': '+f.name;
+const v=new FormData();v.append('wav',f,f.name);try{const r=await fetch('/ees475/yukle',{method:'POST',headers:{'X-Nova':'1'},body:v,cache:'no-store'});const t=await r.text();if(r.ok)ok++;else hata=t}catch(e){hata=e.message}}
+mesgul=false;bildir(ok+' / '+fs.length+' cümle yüklendi'+(hata?' · '+hata:''));durum()};
 kayit();durum();
 </script></body></html>)HTML";

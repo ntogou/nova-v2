@@ -42,6 +42,13 @@ void reset();
 // true: her bağlantıda ilk kez görülen her olay türü ham haliyle bir kez kayda yazılır (sunucunun ne
 // yolladığını incelemek için; 2.2.8'de açıktı, protokol görüldükten sonra varsayılan kapalı).
 void setFirstEventLog(bool on);
+// Ses biçimi (2.9.34, EES475): sonraki bağlantıda geçerli. WebRTC'de kullanılmaz (biçim SDP'de, Opus).
+enum { BICIM_PCM24 = 0, BICIM_PCM16 = 1, BICIM_G711 = 2 };
+void setBicim(int b);
+int bicimNo();                 // istenen (sonraki bağlantı)
+int etkinBicim();              // bu bağlantınınki
+int etkinHiz();                // bu bağlantının örnekleme hızı (24000 / 16000 / 8000)
+const char *bicimAdi(int b);   // "pcm24" / "pcm16" / "g711"
 
 const Provider *provider();
 

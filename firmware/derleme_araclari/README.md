@@ -32,7 +32,16 @@ Betikler temiz bir Linux ortamını kurar. Arduino ve Espressif sunucularına er
 - `npm install` sonra `node panel_dene.js ../../nova_tools/panel.html` ve `node panel_teshis.js ../../nova_tools/panel.html`.
   jsdom ile sayfayı açar, düğmelerin doğru istekleri yolladığını denetler; `SONUC: GECTI` yazmalı.
 
+## nova_idf derlemesi
+
+- `idf_nova/kur.sh <hedef> <Adafruit kütüphaneleri> <esp32s3-libs>`: yerel kurulum yoksa Adafruit kütüphaneleri GitHub'dan
+  (BusIO 1.17.4, GFX 2.0.0, ST7735 1.12.0) ve `esp_new_jpeg` 1.0.2 esp-adf-libs 7162d32'den (`esp_new_jpeg/lib/esp32s3`)
+  alınıp aynı düzende verilebilir (2.9.34'te böyle yapıldı).
+- `nova_idf/main/kimlik/secrets.h` depoda; içinde gerçek değer yok: `NOVA_KIMLIK_NVS` tanımlar ve
+  `WIFI_SSID`, `WIFI_PASS`, `OPENAI_API_KEY`, `OTA_PASS`'ı `kimlik*()` çağrılarına bağlar (`kimlik.h`).
+
 ## Masaüstü testleri
 
 `firmware/tests/nova_live_masaustu/build.sh` (g++ yeter), sonra `./t_wake`, `./t_arac`, `./t_echo`, `./t_ekran`.
-Dördü de `SONUC: GECTI` yazmalı.
+Dördü de `SONUC: GECTI` yazmalı. 2.9.34'ten beri `./t_g711 <vektör klasörü>` da (G.711, başvuru
+vektörleriyle bayt bayt) ve `NOVA_BILESEN` ayarlıysa `./t_mww`. Panelin EES475 kartı: `node panel_test/panel_ees.js ../nova_tools/panel.html`.

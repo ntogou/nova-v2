@@ -56,6 +56,7 @@ class WsClient {
   const char *httpBody() const { return httpBody_; }
 
   uint32_t rxBytes = 0, rxMsgs = 0, txMsgs = 0;
+  uint32_t txBytes = 0;          // 2.9.34: gönderilen veri çerçevelerinin toplamı (başlık dahil, TLS hariç)
   size_t maxMsg = 0;
   uint32_t rttLast = 0, rttMax = 0, pongs = 0, pingsLost = 0;   // ms; rttMax'ı okuyan sıfırlar
 

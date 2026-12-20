@@ -406,7 +406,10 @@ struct Link : ModelSink {
       if ((q == text || q[-1] == ' ') && (q[n] == 0 || q[n] == ' ')) return q;
     return nullptr;
   }
-  bool holding(uint32_t n) const { return holdUntil && !after(n, holdUntil); }
+  // 2.9.34: test kipinde oturumu yalnızca test kapatır (kısa kapanış, uyku ve sessizlik sayaçları işlemez)
+  bool holding(uint32_t n) const { return testNow() || (holdUntil && !after(n, holdUntil)); }
+  bool testNow() const { return h.testKipi && h.testKipi(); }
+  void testOlay(int o, uint32_t d = 0, const char *y = nullptr) { if (h.testOlay) h.testOlay(o, d, y); }
   static int countWords(const char *t) {
     int w = 0;
     bool in = false;
@@ -630,6 +633,7 @@ struct Link : ModelSink {
 
   // ---------------------------------------------------------------- durum geçişleri
   void toIdle() {
+    if (state != LINK_IDLE) testOlay(TO_KAPANDI);
     flushLines();
     dropCaptions();
     closeSession();
@@ -685,7 +689,9 @@ struct Link : ModelSink {
       uiClearText(); reconnects = 0; micWarned = false; lagRefreshes = 0; lagRefreshAt = 0;
       outSilenceRms = GPTLIVE_OUT_SILENCE_RMS;   // 2.9.9: yükseltilen sessizlik eşiği yeni oturumda sıfırlanır (D5)
       // Yeni oturum: kötü ağ kipi süresi dolduysa ses yeniden tam kaliteye döner
-      if (P->setLowRate && P->lowRate) {
+      if (P->setLowRate && P->lowRate && testNow()) {
+        if (P->lowRate()) P->setLowRate(false);   // 2.9.34: test kipinde biçim sabit (seçilen yol)
+      } else if (P->setLowRate && P->lowRate) {
         bool low = lowRateUntil && !after(now(), lowRateUntil);
         if (!low) lowRateUntil = 0;
         if (P->lowRate() != low) {
@@ -837,6 +843,7 @@ struct Link : ModelSink {
 
   void enterSpeak() {
     uint32_t n = now();
+    testOlay(TO_ILK_SES);
     if (!turnRefAt) turnRefAt = askedAt ? askedAt : localSpeechAt;
     turnFirstAudioAt = n;
     turnPlayLogged = false;
@@ -868,6 +875,7 @@ struct Link : ModelSink {
     audioTakePlayEnd();
     if (alreadyPlaying && P->fullDuplex) {
       turnPlayLogged = true;
+      testOlay(TO_HOPARLOR);
       if (verbose) {
         if (turnRefAt && turnFirstTextAt)
           logLine("[akış] cevap #%u: son sesten ilk yazı %u ms, ilk ses %u ms, hoparlör %u ms (ön tampon 0 ms, kesintisiz devam, yazı->ses %+ld ms)",
@@ -902,7 +910,11 @@ struct Link : ModelSink {
     turns++;
     reconnects = 0;
     showCaptions(true);
-    bool novaBye = !byePending && novaSaidBye(lineBuf[0]);
+    {
+      uint32_t gaps = spkUnderrunCount() - speakUnderruns;
+      testOlay(TO_CEVAP_BITTI, gaps > 1 ? gaps - 1 : 0);   // takılma: "[nova] cevap bitti ... N duraklama" ile aynı sayı
+    }
+    bool novaBye = !testNow() && !byePending && novaSaidBye(lineBuf[0]);
     // yazısı yoksa bilinmez; cümle yarım kaldıysa (ses takıldı) cevap sürüyor olabilir: ikisinde de kısa kapanış yok
     bool sorusuz = lineBuf[0][0] && !endsWithQuestion(lineBuf[0]) && endsSentence(lineBuf[0]);
     if (!P->userTextAsync) flushLine(true);       // GPT'de kullanıcının satırı kendi yazısı bitince basılır
@@ -1106,7 +1118,8 @@ struct Link : ModelSink {
         if (state == LINK_THINK) state = LINK_LISTEN;
         if (state != LINK_SPEAK || !lateTail) userTurnOpen = true;
       }
-      byeFeed(clean);
+      testOlay(TO_YAZI, 0, clean);
+      if (!testNow()) byeFeed(clean);     // 2.9.34: test kipinde sesle kapatma yok
       armIdle(n);
       addLine(true, clean);
       uiText("user", clean, false);
@@ -1305,7 +1318,7 @@ struct Link : ModelSink {
       if (handle[0] && since(n, handleAt) > HANDLE_MAX_AGE_MS) handle[0] = 0;
       usedHandle = P->hasResume && level == 0 && handle[0];
       static ChatLine histLines[GPTLIVE_HISTORY_LINES];
-      usedHistoryN = P->fullDuplex && level <= 1 && !historyOff ? histCollect(histLines) : 0;
+      usedHistoryN = P->fullDuplex && level <= 1 && !historyOff && !testNow() ? histCollect(histLines) : 0;
       usedHistory = usedHistoryN > 0;
       char histNote[48] = "";
       if (usedHistory) snprintf(histNote, sizeof(histNote), ", önceki konuşmadan %d satırla", usedHistoryN);
@@ -1349,6 +1362,10 @@ struct Link : ModelSink {
         if (backendBuf[0]) c.backendNote = backendBuf;
       }
       c.toolsJson = h.toolsJson ? h.toolsJson : "";
+      if (testNow()) {                    // 2.9.34: test kipi: arka model ve araç yok (her cevap ses modelinden)
+        c.backendModel = "";
+        c.toolsJson = "";
+      }
       c.webSearch = GPTLIVE_WEB_SEARCH;
       c.backendTier = GPTLIVE_BACKEND_TIER;
       c.backendEffort = GPTLIVE_BACKEND_EFFORT;
@@ -1400,6 +1417,7 @@ struct Link : ModelSink {
         stableSince = now();
         genDone = turnDone = true;
         enterListen(false);
+        testOlay(TO_HAZIR);
         if (bargeIn && P->fullDuplex && h.echoCancel) {
           h.echoCancel(true);               // mikrofon görevi bir sonraki okumada kurar; kurulamazsa eski davranış
           if (!resuming) logLine("[bağ] araya girme açık: Nova konuşurken de dinliyorum (yankı silme)");
@@ -1433,6 +1451,7 @@ struct Link : ModelSink {
 
   // ---------------------------------------------------------------- oturum
   void onClosed() {
+    testOlay(TO_KAPANDI);                 // 2.9.34: süren test cümlesi geçersiz (bağlantı yenileniyor)
     const char *reason = tas->kapanisSebebi();
     tagLine("bağlantı kapandı: kod %u, sebep: %s (%s)", (unsigned)tas->kapanisKodu(),
          reason[0] ? reason : "(yazmıyor)", tas->hata());
@@ -1488,6 +1507,15 @@ struct Link : ModelSink {
         continue;
       }
       int32_t peak = 0;
+      // 2.9.34 (EES475): test kipinde mikrofonun yerine kayıtlı cümle ya da sessizlik gider (kazanç ve tavan yok)
+      int ts = h.testSes && testNow() ? h.testSes(frame, MIC_FRAME_SAMPLES, state == LINK_LISTEN && !spkQuiet) : TS_YOK;
+      if (ts != TS_YOK) {
+        if (ts == TS_SESSIZ) memset(frame, 0, MIC_FRAME_BYTES);
+        for (int j = 0; j < MIC_FRAME_SAMPLES; j++) {
+          int32_t v = frame[j] < 0 ? -(int32_t)frame[j] : frame[j];
+          if (v > peak) peak = v;
+        }
+      } else
       for (int j = 0; j < MIC_FRAME_SAMPLES; j++) {
         int32_t v = ((int32_t)frame[j] * MIC_UPLINK_GAIN_Q8) >> 8;
         // Yumuşak tavan (2.8.7): yüksek sesle konuşunca tepe kırpılmasın (2.8.5 kaydı: tepe 32768, 48 çerçeve)
@@ -1570,7 +1598,8 @@ struct Link : ModelSink {
       }
       // Çalma tamponunda yer yoksa mesaj bekletilir; TCP gönderimi kendiliğinden yavaşlar.
       size_t enCok = protoMaxAudioBytes(tas->gelenUzunluk());
-      if (P->lowRate && P->lowRate()) enCok = enCok * 3 / 2;          // 16 kHz gelir, 24 kHz'e çevrilip yazılır
+      if (P->rxKat2) enCok = enCok * (size_t)P->rxKat2() / 2;          // 2.9.34: 16 kHz x1,5, G.711 x6
+      else if (P->lowRate && P->lowRate()) enCok = enCok * 3 / 2;     // 16 kHz gelir, 24 kHz'e çevrilip yazılır
       if (!dropTurn && spkFree() < enCok) {
         if (!blocked) { blocked = true; backpressure++; }
         break;
@@ -1693,6 +1722,7 @@ struct Link : ModelSink {
       bool ended = audioTakePlayEnd();
       if (audioTakePlayStart() && !turnPlayLogged && P->fullDuplex) {
         turnPlayLogged = true;
+        testOlay(TO_HOPARLOR);
         if (verbose) {
           if (turnRefAt && turnFirstTextAt)
             logLine("[akış] cevap #%u: son sesten ilk yazı %u ms, ilk ses %u ms, hoparlör %u ms (ön tampon %u ms, yazı->ses %+ld ms)",
@@ -1820,7 +1850,7 @@ struct Link : ModelSink {
   // Ağ birikmesi (2.9.2): ping ya da cevapsız pingin yaşı GPTLIVE_LAG_HOLD_MS boyunca eşiğin üstündeyse ve
   // kimse konuşmuyorsa (Nova'nın sözü bitti, kullanıcının sesi ve yazısı yok) bağlantı yenilenir.
   bool lagRefreshDue(uint32_t n) {
-    if (!GPTLIVE_LAG_RTT_MS || !P->fullDuplex || !sessOpen || !tas->acik()) { lagSince = 0; return false; }
+    if (!GPTLIVE_LAG_RTT_MS || !P->fullDuplex || !sessOpen || !tas->acik() || testNow()) { lagSince = 0; return false; }
     uint32_t rtt = tas->sayac().rttSon, yas = tas->yoklamaYasi(), lag = rtt > yas ? rtt : yas;
     if (lag < GPTLIVE_LAG_RTT_MS) { lagSince = 0; return false; }
     if (!lagSince) lagSince = n ? n : 1;
@@ -1951,6 +1981,7 @@ bool linkBegin(WsTransport *t, const LinkHooks &hooks) {
   L.handle[0] = 0;
   L.lineBuf[0][0] = L.lineBuf[1][0] = 0;
   L.wsTas.basla(t, rx, WS_RX_BYTES, tx, WS_TX_BYTES, hooks.nowMs, hooks.rnd, hooks.idle, L.P->buildAudio);
+  L.wsTas.usSaatKur(hooks.usNow);
   L.tas = &L.wsTas;
   gptlive::setFirstEventLog(GPTLIVE_LOG_FIRST_EVENTS);
   return true;
@@ -1966,6 +1997,14 @@ Tasima *linkTasimaKullan(Tasima *t) {
 }
 void linkTasimaIste(Tasima *t) { L.reqTas = t; L.reqTasSet = true; }
 const char *linkTasimaAdi() { return L.tas ? L.tas->ad() : "websocket"; }
+void linkSayaclar(uint32_t *giden, uint32_t *gelen, uint64_t *kodUs, uint32_t *kodMs) {
+  TasimaSayac s;
+  if (L.tas) s = L.tas->sayac();
+  *giden = s.agGiden;
+  *gelen = s.agGelen;
+  *kodUs = s.kodUs;
+  *kodMs = s.kodMs;
+}
 
 const char *linkProviderName() { return "OpenAI (GPT-Live)"; }
 const char *linkModelName() { return L.endpoint().model; }
@@ -2051,7 +2090,7 @@ void linkPrintStats() {
          (unsigned)L.backpressure, (unsigned)spkOverflowCount(), (unsigned)(micDropCount() - L.micDropBase),
          (unsigned)L.netLate, (unsigned)L.modelPauses,
          (unsigned)L.overlaps, (unsigned)L.overlapStops, (unsigned)L.yankilar,
-         (unsigned)(L.P->lowRate && L.P->lowRate() ? 16 : GPTLIVE_AUDIO_RATE / 1000), live / 60.0f, live / 60.0f * GPTLIVE_USD_PER_MIN);
+         (unsigned)(gptlive::etkinHiz() / 1000), live / 60.0f, live / 60.0f * GPTLIVE_USD_PER_MIN);   // 2.9.34: 24 / 16 / 8 (G.711)
     L.txPeakMax = L.txLoudFrames = 0;
     L.tas->rttEnCokSifirla();
     return;

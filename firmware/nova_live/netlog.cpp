@@ -344,6 +344,78 @@ void handleUpdateDone() {
   server.send(400, "text/plain; charset=utf-8", "HATA: " + upErr + ". Kart eski yazılımla devam ediyor.");
 }
 
+// ---------------------------------------------------------------- EES475 test kipi (2.9.34)
+// Cümle yükleme: panel her WAV'ı ayrı bir istekle yollar (çok parçalı form). Flaşa doğrudan yazılır (ees475.cpp).
+bool eesAuth = false, eesOk = false, eesBasladi = false;
+String eesMsg;
+void handleEesYukle() {
+  HTTPUpload &u = server.upload();
+  char m[160] = "";
+  if (u.status == UPLOAD_FILE_START) {
+    eesOk = eesBasladi = false;
+    eesMsg = "";
+    eesAuth = kPass && server.authenticate("nova", kPass) && server.hasHeader("X-Nova");
+    if (!eesAuth || !panel.eesYukleBasla) return;
+    eesBasladi = panel.eesYukleBasla(u.filename.c_str(), m, sizeof(m));
+    if (!eesBasladi) eesMsg = m;
+    return;
+  }
+  if (!eesAuth || !eesBasladi) return;
+  if (u.status == UPLOAD_FILE_WRITE) {
+    if (!panel.eesYukleYaz(u.buf, u.currentSize, m, sizeof(m))) { eesBasladi = false; eesMsg = m; }
+  } else if (u.status == UPLOAD_FILE_END) {
+    eesOk = panel.eesYukleBitir(m, sizeof(m));
+    eesMsg = m;
+    eesBasladi = false;
+  } else if (u.status == UPLOAD_FILE_ABORTED) {
+    eesBasladi = false;
+    eesMsg = "yükleme yarıda kesildi";
+  }
+}
+void handleEesYukleBitti() {
+  if (!eesAuth) {
+    if (auth()) server.send(403, "text/plain; charset=utf-8", "HATA: X-Nova başlığı yok");
+    return;
+  }
+  if (!eesMsg.length()) eesMsg = "dosya gelmedi";
+  Log.printf("[ees475] yükleme: %s%s\n", eesOk ? "" : "HATA: ", eesMsg.c_str());
+  server.send(eesOk ? 200 : 400, "text/plain; charset=utf-8", (eesOk ? "tamam: " : "HATA: ") + eesMsg);
+}
+// Ölçüm kaydı: log2csv.py'nin okuduğu biçimde (data/device/nova_kayit_*.txt olarak kaydedilir)
+void handleEesKayit() {
+  if (!auth()) return;
+  if (!panel.eesKayitBoy || !panel.eesKayitOku) { server.send(404, "text/plain; charset=utf-8", "test kipi yok"); return; }
+  size_t boy = panel.eesKayitBoy();
+  char ad[96];
+  struct tm tm;
+  if (getLocalTime(&tm, 0) && tm.tm_year > 120)
+    snprintf(ad, sizeof(ad), "attachment; filename=\"nova_kayit_ees475_%04d%02d%02d_%02d%02d.txt\"", tm.tm_year + 1900, tm.tm_mon + 1,
+             tm.tm_mday, tm.tm_hour, tm.tm_min);
+  else
+    snprintf(ad, sizeof(ad), "attachment; filename=\"nova_kayit_ees475_%lu.txt\"", (unsigned long)(millis() / 1000));
+  server.sendHeader("Cache-Control", "no-store");
+  server.sendHeader("Content-Disposition", ad);
+  server.setContentLength(boy);
+  server.send(200, "text/plain; charset=utf-8", "");
+  char *b = (char *)heap_caps_malloc(2048, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  for (size_t o = 0; b && o < boy;) {
+    size_t n = panel.eesKayitOku(o, b, 2048);
+    if (!n) break;
+    server.sendContent(b, n);
+    o += n;
+  }
+  heap_caps_free(b);
+}
+
+void handleEesDurum() {
+  if (!auth()) return;
+  char b[768];
+  size_t n = panel.eesDurum ? panel.eesDurum(b, sizeof(b)) : 0;
+  server.sendHeader("Cache-Control", "no-store");
+  if (!n) { server.send(404, "text/plain; charset=utf-8", "test kipi yok"); return; }
+  server.send_P(200, "application/json; charset=utf-8", b, n);
+}
+
 const char *resetText(esp_reset_reason_t r) {
   switch (r) {
     case ESP_RST_POWERON:   return "güç verildi";
@@ -592,6 +664,9 @@ void netStart(const NetOtaHooks &hooks) {
   server.on("/kayit.wav", handleKayit);
   server.on("/uyanma.wav", handleOrnek);
   server.on("/update", HTTP_POST, handleUpdateDone, handleUpload);
+  server.on("/ees475/yukle", HTTP_POST, handleEesYukleBitti, handleEesYukle);
+  server.on("/ees475/kayit.txt", handleEesKayit);
+  server.on("/ees475/durum", handleEesDurum);
   static const char *BASLIK[] = {"X-Nova"};
   server.collectHeaders(BASLIK, 1);
   server.begin();
