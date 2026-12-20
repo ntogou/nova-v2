@@ -67,7 +67,7 @@ Both mics would cut out at random, mostly while I was typing, and the multimeter
 
 ### Picking the model
 
-I tried three live voice models on the same board, behind the same interface, before settling on one. Nova now runs `gpt-live-1.1`.
+I tried three live voice models on the same board, behind the same interface, before settling on one. Nova now runs `gpt-live-1.2` (falling back to `gpt-live-1.1` if the server refuses it).
 
 |  | Gemini 3.8 Live | GPT Realtime 2.1 | GPT-Live 1 |
 | --- | --- | --- | --- |

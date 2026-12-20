@@ -324,6 +324,8 @@ size_t buildSetup(char *out, size_t cap, const ModelConfig &c) {
     d["event_id"] = "baslat";
     JsonObject s = d["session"].to<JsonObject>();
     s["model"] = c.model;
+    // 2.9.35: gpt-live-1.2'nin speech_eagerness'ı session altında (WebRTC'de POST gövdesine aynen geçer)
+    if (c.level <= 1 && c.eagerness && *c.eagerness) s["speech_eagerness"] = c.eagerness;
     if (c.systemText && *c.systemText) s["instructions"] = c.systemText;
     JsonObject a = s["audio"].to<JsonObject>();
     // Giriş ve çıkış aynı biçimde, mono 16 bit. 16 kHz: ağda 24 kHz'in 2/3'ü kadar veri (2.8.8).

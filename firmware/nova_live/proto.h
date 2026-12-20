@@ -25,7 +25,7 @@ struct ModelConfig {
   int vadSilenceMs = 0;           // "söz bitti" demek için beklenen sessizlik; 0 = varsayılan
 
   // --- OpenAI
-  const char *eagerness = "";     // semantic_vad sabrı: low / medium / high / auto
+  const char *eagerness = "";     // OpenAI: semantic_vad sabrı; GPT-Live (2.9.35): speech_eagerness low / medium / high
   const char *sttModel = "";      // konuşmanı yazıya döken model (boşsa yazı istenmez)
   const char *sttLang = "";       // yazıya dökme dili: "tr"
 
