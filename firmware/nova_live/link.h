@@ -110,6 +110,12 @@ void linkSetHold(bool on);         // bakım (kablosuz yükleme, yankı ölçüm
 void linkSetNetBusy(bool on);
 // Ses tonu (ör. "gleam"). nullptr ya da "" = config.h'deki GPTLIVE_VOICE. Sonraki oturumda geçerli.
 void linkSetVoice(const char *voice);
+// 2.9.35: ses modeli (nullptr = GPTLIVE_MODEL) ve speech_eagerness (nullptr = GPTLIVE_SPEECH_EAGERNESS,
+// "" = gönderilmez). İkisi de sonraki oturumda geçerli; işaretçi kalıcı bir yazıyı göstermeli.
+void linkSetModel(const char *model);
+bool linkModelYedekte();                // seçili model reddedildi, yedek modelle çalışılıyor
+void linkSetSpeechEagerness(const char *e);
+const char *linkSpeechEagerness();
 const char *linkVoiceName();
 // Araya girme: açıkken oturumda yankı silme çalışır, Nova konuşurken de mikrofon sesi
 // gider; kullanıcının sözü yazıya dökülünce Nova'nın kalan sesi kesilir. Sonraki oturumda geçerli.

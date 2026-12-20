@@ -90,8 +90,23 @@ struct Link : ModelSink {
 
   const char *voiceOv = nullptr;       // kullanıcının seçtiği ses tonu (yoksa config.h'deki GPTLIVE_VOICE)
   const char *voiceName() const { return voiceOv && *voiceOv ? voiceOv : GPTLIVE_VOICE; }
+  // 2.9.35: model seçimi ve yedeği. Sunucu seçili modeli reddederse modelYedek açılır ve oturum
+  // GPTLIVE_MODEL_YEDEK ile yeniden açılır (yeniden başlatana ya da linkSetModel'e kadar).
+  const char *modelOv = nullptr;
+  bool modelYedek = false;
+  const char *modelName() const {
+    if (modelYedek) return GPTLIVE_MODEL_YEDEK;
+    return modelOv && *modelOv ? modelOv : GPTLIVE_MODEL;
+  }
+  // 2.9.35: speech_eagerness (gpt-live-1.2). Sunucu reddederse eagerOff: sonraki kurulumlar onsuz.
+  const char *eagerOv = nullptr;
+  bool eagerOff = false;
+  const char *eagerName() const {
+    if (eagerOff) return "";
+    return eagerOv ? eagerOv : GPTLIVE_SPEECH_EAGERNESS;
+  }
   Endpoint endpoint() const {
-    return Endpoint{OPENAI_HOST, OPENAI_PORT, GPTLIVE_MODEL, voiceName(), OPENAI_API_KEY, "OPENAI_API_KEY"};
+    return Endpoint{OPENAI_HOST, OPENAI_PORT, modelName(), voiceName(), OPENAI_API_KEY, "OPENAI_API_KEY"};
   }
 
   // Sağlayıcı etiketiyle kayıt satırı: "[gptlive] ..."
@@ -1276,7 +1291,29 @@ struct Link : ModelSink {
   // Sunucu kurulumu kabul etmedi: sebebe göre bir şeyi bırakıp yeniden dene ya da vazgeç.
   void setupRejected(unsigned code, const char *reason) {
     tagLine("kurulum reddedildi: kod %u, sebep: %s", code, reason[0] ? reason : "(yazmıyor)");
+    // 2.9.35: ses modeli reddedildi (yeni model bu hesapta / bu taşımada yok): bir kez yedek modelle dene.
+    // Arka modelin (delegation) hatası ve anahtar/kota hataları buraya girmez.
+    const char *m = modelName();
+    bool modelReason = !containsNoCase(reason, "delegation") && !containsNoCase(reason, "api key") &&
+                       !containsNoCase(reason, "api_key") && !containsNoCase(reason, "quota") &&
+                       !containsNoCase(reason, "voice") && !containsNoCase(reason, "eagerness") &&
+                       (containsNoCase(reason, "invalid_model") || containsNoCase(reason, "model_not_found") ||
+                        containsNoCase(reason, "session.model") || containsNoCase(reason, m));
+    if (modelReason && !modelYedek && strcmp(m, GPTLIVE_MODEL_YEDEK)) {
+      modelYedek = true;
+      tagLine("\"%s\" modeli kabul edilmedi, yedek model %s ile deneniyor", m, GPTLIVE_MODEL_YEDEK);
+      phase = PH_OPEN;
+      retryAt = now() + 500;
+      return;
+    }
     if (isFatalReason(reason)) { fatal(reason); return; }
+    if (!eagerOff && eagerName()[0] && containsNoCase(reason, "eagerness")) {
+      eagerOff = true;
+      tagLine("speech_eagerness \"%s\" kabul edilmedi, onsuz deneniyor", eagerOv ? eagerOv : GPTLIVE_SPEECH_EAGERNESS);
+      phase = PH_OPEN;
+      retryAt = now() + 500;
+      return;
+    }
     bool voiceReason = !voiceOff && level <= 1 && containsNoCase(reason, "voice");
     if (usedHandle) {
       handle[0] = 0;
@@ -1322,8 +1359,10 @@ struct Link : ModelSink {
       usedHistory = usedHistoryN > 0;
       char histNote[48] = "";
       if (usedHistory) snprintf(histNote, sizeof(histNote), ", önceki konuşmadan %d satırla", usedHistoryN);
-      tagLine("bağlanıyor: model %s, ses %s, ayar basamağı %d%s%s", ep.model, voiceOff ? "(varsayılan)" : ep.voice, level,
-           usedHandle ? ", kaldığı yerden" : "", histNote);
+      char egNote[32] = "";
+      if (eagerName()[0]) snprintf(egNote, sizeof(egNote), ", atılganlık %s", eagerName());
+      tagLine("bağlanıyor: model %s, ses %s, ayar basamağı %d%s%s%s", ep.model, voiceOff ? "(varsayılan)" : ep.voice, level,
+           egNote, usedHandle ? ", kaldığı yerden" : "", histNote);
 
       static char path[320], hdrs[320];
       P->buildPath(path, sizeof(path), ep.key, ep.model);
@@ -1366,6 +1405,7 @@ struct Link : ModelSink {
         c.backendModel = "";
         c.toolsJson = "";
       }
+      c.eagerness = eagerName();          // 2.9.35: speech_eagerness ("" = gönderilmez)
       c.webSearch = GPTLIVE_WEB_SEARCH;
       c.backendTier = GPTLIVE_BACKEND_TIER;
       c.backendEffort = GPTLIVE_BACKEND_EFFORT;
@@ -2047,6 +2087,16 @@ void linkSetVoice(const char *voice) {
   L.voiceOff = false;                   // yeni ses: sunucu yeniden denesin
 }
 const char *linkVoiceName() { return L.voiceName(); }
+void linkSetModel(const char *model) {
+  L.modelOv = model;
+  L.modelYedek = false;                 // kullanıcının seçimi: yedekten çık, sunucu yeniden denesin
+}
+bool linkModelYedekte() { return L.modelYedek; }
+void linkSetSpeechEagerness(const char *e) {
+  L.eagerOv = e;
+  L.eagerOff = false;
+}
+const char *linkSpeechEagerness() { return L.eagerName(); }
 bool linkVerbose() { return L.verbose; }
 LinkState linkState() { return L.state; }
 

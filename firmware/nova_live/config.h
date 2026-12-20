@@ -2,7 +2,7 @@
 // Pin haritası 10 Ekim 2026'da lehimlenen haliyle.
 #pragma once
 
-#define FW_VERSION "2.9.34"   // 2.9.34 (16 Aralık): EES475 test kipi (G.711, ses biçimi seçimi, Opus ayarı, cümle deposu, ölçüm kaydı, NovaTest); 2.9.33 (4 Aralık): özel "Hey Nova" modeli (microWakeWord, yapay sesle eğitilmiş v3); 2.9.32: ekran DMA çökmesi düzeltildi; 2.9.31: uyandırma örneği kaydı
+#define FW_VERSION "2.9.35"   // 2.9.35 (21 Aralık): gpt-live-1.2 (reddedilirse 1.1'e döner), Türkçe sesler yaz/orkun ve 8 yeni ses, speech_eagerness ayarı; 2.9.34 (16 Aralık): EES475 test kipi (G.711, ses biçimi seçimi, Opus ayarı, cümle deposu, ölçüm kaydı, NovaTest); 2.9.33 (4 Aralık): özel "Hey Nova" modeli (microWakeWord, yapay sesle eğitilmiş v3); 2.9.32: ekran DMA çökmesi düzeltildi; 2.9.31: uyandırma örneği kaydı
 
 // ---------- Pinler ----------
 // Sağ amfi (MAX98357A)
@@ -125,20 +125,35 @@
 #define OPENAI_PORT        443
 #endif
 // Ücret: bağlı kalınan süre (dakikası GPTLIVE_USD_PER_MIN dolar) + arka modelin jetonları.
-// 2.9.5: gpt-live-1.1 (20 Kasım 2026'da API'ye geldi). Eskisine dönmek için "gpt-live-1".
+// 2.9.5: gpt-live-1.1 (20 Kasım 2026'da API'ye geldi). 2.9.35: gpt-live-1.2 (18 Aralık; belgede 1.1'e göre
+// bozan değişiklik yazmıyor, fiyat aynı 0,05 $/dk). Sunucu modeli reddederse oturum GPTLIVE_MODEL_YEDEK ile
+// yeniden açılır (yeniden başlatana ya da /model komutuna kadar). Çalışırken seçmek: /model 1.1 | 1.2.
 #ifndef GPTLIVE_MODEL
-#define GPTLIVE_MODEL      "gpt-live-1.1"
+#define GPTLIVE_MODEL      "gpt-live-1.2"
+#endif
+#ifndef GPTLIVE_MODEL_YEDEK
+#define GPTLIVE_MODEL_YEDEK "gpt-live-1.1"
+#endif
+// 2.9.35: gpt-live-1.2'nin speech_eagerness ayarı: modelin söz sırasını ne kadar çabuk aldığı. "low" kullanıcıya
+// sözünü bitirmesi için daha çok zaman verir, "high" daha erken cevaplar; "" = gönderilmez (sunucunun
+// varsayılanı "medium"). Oturum açılırken seçilir; çalışırken: /atilganlik low | medium | high | varsayilan.
+#ifndef GPTLIVE_SPEECH_EAGERNESS
+#define GPTLIVE_SPEECH_EAGERNESS ""
 #endif
 // Sesler: marin (varsayılan), cedar, alloy, ash, ballad, coral, echo, sage, shimmer, verse ve bu modelle
 // gelenler: quartz, ripple, vesper, willow, stone, gleam, meridian, bossa, tempo, beacon, delta, cinder,
 // brise, flitz, harema, juni, nira, noeul, nuri, shida, sillage. Hangisinin Türkçesi iyi, belgede yazmıyor.
+// 2.9.35 (gpt-live-1.2 ile gelen 10 ses): yaz (Türkçe, kadın), orkun (Türkçe, erkek), tanyang / bailin (Çince),
+// senda / lino (İspanyolca, İspanya), sandeul (Korece), aabha (İngilizce, Hindistan), yomna / nader (Mısır Arapçası).
+// Kartta seçim listedeki sırayla saklandığı için yeniler sona eklenir.
 #ifndef GPTLIVE_VOICE
 #define GPTLIVE_VOICE      "marin"
 #endif
 // 'o' / 'O' (ya da sayfadaki "Ses tonu") bu listede ileri / geri gider; seçim kartta saklanır.
 #define GPTLIVE_VOICES "marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", \
   "quartz", "ripple", "vesper", "willow", "stone", "gleam", "meridian", "bossa", "tempo", "beacon", "delta", \
-  "cinder", "brise", "flitz", "harema", "juni", "nira", "noeul", "nuri", "shida", "sillage"
+  "cinder", "brise", "flitz", "harema", "juni", "nira", "noeul", "nuri", "shida", "sillage", \
+  "yaz", "orkun", "tanyang", "bailin", "senda", "lino", "sandeul", "aabha", "yomna", "nader"
 // Arama ve ağır düşünme işini yapan arka model (OpenAI çalıştırır, jetonla ayrıca ücretlenir).
 // "gpt-6-luna" en ucuzu; daha akıllısı "gpt-6.1-sol". "" yapılırsa arka model istenmez.
 #ifndef GPTLIVE_BACKEND_MODEL

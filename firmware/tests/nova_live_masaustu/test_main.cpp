@@ -37,6 +37,9 @@ struct FakeServer : WsTransport {
   uint32_t firstAudioAt = 0;
   int pings = 0, lastRate = 0;
   bool noPong = false;                 // ağ tıkalı: ping gider, pong gelmez
+  // 2.9.35: kurulum bu yazıyı içeriyorsa session.started yerine rejectWith (error olayı) döner; tek seferlik
+  std::string rejectIf, rejectWith;
+  int rejects = 0;
   std::vector<std::string> texts;
   void push(const std::string &msg) {
     std::string f;
@@ -56,6 +59,12 @@ struct FakeServer : WsTransport {
         lastRate = m.find("\"rate\":16000") != std::string::npos ? 16000 : m.find("\"rate\":24000") != std::string::npos ? 24000
                  : m.find("\"audio/pcmu\"") != std::string::npos ? 8000 : 0;   // 2.9.34: G.711
         CHECK(lastRate != 0, "kurulumda ses hizi yok");
+      }
+      if (!rejectIf.empty() && m.find(rejectIf) != std::string::npos) {
+        rejects++;
+        rejectIf.clear();
+        push(rejectWith);
+        return;
       }
       push("{\"type\":\"session.started\",\"session\":{\"id\":\"s1\"}}");
       return;
@@ -472,6 +481,77 @@ int main() {
   linkWake();
   CHECK(runUntil(LINK_LISTEN, 4000), "varsayilan sesle baglanmadi");
   CHECK(srv.lastSetup.find("\"voice\":\"" GPTLIVE_VOICE "\"") != std::string::npos, "varsayilan ses gitmedi");
+  CHECK(srv.lastSetup.find("\"model\":\"" GPTLIVE_MODEL "\"") != std::string::npos, "varsayilan model gitmedi");
+  CHECK(srv.lastSetup.find("speech_eagerness") == std::string::npos, "ayarlanmamis speech_eagerness gitti");
+
+  printf("== 10b) 2.9.35: model reddedilirse yedek modelle; speech_eagerness gider, reddedilirse onsuz\n");
+  {
+    linkSleep();
+    CHECK(runUntil(LINK_IDLE, 3000), "uyumadi");
+    srv.rejectIf = "\"model\":\"" GPTLIVE_MODEL "\"";
+    srv.rejectWith = "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"code\":\"invalid_model\","
+                     "\"message\":\"The model " GPTLIVE_MODEL " does not exist.\",\"param\":\"session.model\"}}";
+    srv.rejects = 0;
+    Serial.all.clear();
+    linkWake();
+    CHECK(runUntil(LINK_LISTEN, 6000), "yedek modelle baglanmadi (%s)", linkStateName());
+    CHECK(srv.rejects == 1, "ret sayisi %d", srv.rejects);
+    CHECK(srv.lastSetup.find("\"model\":\"" GPTLIVE_MODEL_YEDEK "\"") != std::string::npos, "yedek model gitmedi: %.160s",
+          srv.lastSetup.c_str());
+    CHECK(logHas("modeli kabul edilmedi, yedek model " GPTLIVE_MODEL_YEDEK " ile deneniyor"), "yedek satiri yok");
+    CHECK(linkModelYedekte() && !strcmp(linkModelName(), GPTLIVE_MODEL_YEDEK), "yedek durumu");
+    CHECK(!logHas("daha sade ayarla") && !logHas("geçmişsiz deneniyor"), "model reddi merdivene gitti");
+    // yedekteyken model yine reddedilirse döngü yok: ölümcül (model_not_found) ya da merdiven
+    linkSleep();
+    CHECK(runUntil(LINK_IDLE, 3000), "uyumadi");
+    srv.rejectIf.clear();
+    // kullanıcı modeli seçince yedekten çıkılır
+    linkSetModel(nullptr);
+    CHECK(!linkModelYedekte() && !strcmp(linkModelName(), GPTLIVE_MODEL), "model secimi yedekten cikarmadi");
+    linkSetModel("gpt-live-1.1");
+    CHECK(!strcmp(linkModelName(), "gpt-live-1.1"), "model secimi");
+    linkSetModel(nullptr);
+
+    // sesin reddi (mesajda model adı da geçiyor) model yedeğine değil ses yedeğine gider
+    linkSetVoice("yaz");
+    srv.rejectIf = "\"voice\":\"yaz\"";
+    srv.rejectWith = "{\"type\":\"error\",\"error\":{\"code\":\"invalid_value\",\"message\":\"Voice yaz is not "
+                     "available for " GPTLIVE_MODEL ".\",\"param\":\"session.audio.output.voice\"}}";
+    srv.rejects = 0;
+    Serial.all.clear();
+    linkWake();
+    CHECK(runUntil(LINK_LISTEN, 6000), "ses reddinden sonra baglanmadi (%s)", linkStateName());
+    CHECK(srv.rejects == 1 && logHas("\"yaz\" sesi kabul edilmedi"), "ses yedegi calismadi");
+    CHECK(!logHas("yedek model") && !linkModelYedekte(), "ses reddi modeli yedege aldi");
+    CHECK(srv.lastSetup.find("\"model\":\"" GPTLIVE_MODEL "\"") != std::string::npos, "ses modeli degisti");
+    linkSleep();
+    CHECK(runUntil(LINK_IDLE, 3000), "uyumadi");
+    linkSetVoice(nullptr);
+
+    linkSetSpeechEagerness("high");
+    CHECK(!strcmp(linkSpeechEagerness(), "high"), "atilganlik adi");
+    Serial.all.clear();
+    linkWake();
+    CHECK(runUntil(LINK_LISTEN, 4000), "atilganlikla baglanmadi");
+    CHECK(srv.lastSetup.find("\"speech_eagerness\":\"high\"") != std::string::npos, "speech_eagerness gitmedi: %.200s",
+          srv.lastSetup.c_str());
+    CHECK(logHas(", atılganlık high"), "baglanti satirinda atilganlik yok");
+    linkSleep();
+    CHECK(runUntil(LINK_IDLE, 3000), "uyumadi");
+    srv.rejectIf = "speech_eagerness";
+    srv.rejectWith = "{\"type\":\"error\",\"error\":{\"code\":\"unknown_parameter\",\"message\":\"Unknown parameter: "
+                     "'session.speech_eagerness'.\",\"param\":\"session.speech_eagerness\"}}";
+    srv.rejects = 0;
+    Serial.all.clear();
+    linkWake();
+    CHECK(runUntil(LINK_LISTEN, 6000), "atilganlik reddinden sonra baglanmadi (%s)", linkStateName());
+    CHECK(srv.rejects == 1 && srv.lastSetup.find("speech_eagerness") == std::string::npos, "onsuz denenmedi");
+    CHECK(logHas("speech_eagerness \"high\" kabul edilmedi, onsuz deneniyor"), "atilganlik ret satiri yok");
+    CHECK(!linkModelYedekte(), "atilganlik reddi modeli yedege aldi");
+    srv.rejectIf.clear();
+    linkSetSpeechEagerness(nullptr);
+    CHECK(!strcmp(linkSpeechEagerness(), GPTLIVE_SPEECH_EAGERNESS), "atilganlik varsayilana donmedi");
+  }
 
   printf("== 11) kullanıcının sözü listede yok ama Nova \"görüşürüz\" dedi -> oturum kapanır, sayaç işler\n");
   run(1500);
@@ -1279,6 +1359,20 @@ int main() {
     std::string g(gov, gl);
     CHECK(g.find("\"format\"") == std::string::npos, "audio.format POST govdesinde kaldi");
     CHECK(g.find("\"voice\":\"marin\"") != std::string::npos, "ses ayari gitti");
+    CHECK(g.find("speech_eagerness") == std::string::npos, "bos speech_eagerness gitti");
+    {
+      ModelConfig me = mc;                 // 2.9.35: speech_eagerness POST gövdesinde session altında
+      me.model = "gpt-live-1.2";
+      me.eagerness = "low";
+      static char k2[48 * 1024], g2[64 * 1024];
+      size_t l2 = gptlive::buildSetup(k2, sizeof(k2), me);
+      size_t gl2 = rtcgovde::govdeYaz(k2, l2, sdp, g2, sizeof(g2));
+      CHECK(gl2 > 0 && strstr(g2, "{\"session\":{\"model\":\"gpt-live-1.2\",\"speech_eagerness\":\"low\""),
+            "speech_eagerness POST govdesinde yok: %.120s", g2);
+      me.level = 2;                        // en sade basamakta gönderilmez
+      l2 = gptlive::buildSetup(k2, sizeof(k2), me);
+      CHECK(l2 > 0 && !strstr(k2, "speech_eagerness"), "sade basamakta speech_eagerness gitti");
+    }
     CHECK(g.find("\"instructions\":\"Sen Nova'sın.\"") != std::string::npos, "kisilik gitti");
     CHECK(g.find("\"input\"") != std::string::npos && g.find("merhaba") != std::string::npos, "gecmis gitti");
     CHECK(g.find("\"session.start\"") == std::string::npos && g.find("event_id") == std::string::npos, "olay alanlari kaldi");

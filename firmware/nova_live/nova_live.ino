@@ -221,6 +221,7 @@ static void pumpMicWatch();
 static void pumpMicHealth();
 static void warnIfKeyMissing();
 static void applyStoredVoice();
+static void applyStoredLive();
 static void voiceCommand(int step);
 static bool echoMeasureCommand();
 static void bargeInCommand();
@@ -727,6 +728,61 @@ static void voiceCommand(int step) {
   linkSetVoice(VOICES[i]);                       // ses oturum açılırken seçilir: sonraki konuşmada geçerli
   Log.printf("[komut] ses tonu: %s (%d/%d), bir sonraki konuşmada geçerli. Sonraki / önceki için 'o' / 'O'.\n",
              VOICES[i], i + 1, VOICE_N);
+}
+
+// ---------------------------------------------------------------- model ve atılganlık (2.9.35)
+// "/model 1.1|1.2|varsayilan" ve "/atilganlik low|medium|high|varsayilan" (sayfada ya da Serial'de satır).
+// Kartta "gpModel" / "gpAtilgan" adıyla (listedeki sırası) saklanır; sonraki oturumda geçerli.
+static const char *const MODELLER[] = {nullptr, "gpt-live-1.1", "gpt-live-1.2"};
+static const char *const ATILGAN[] = {nullptr, "low", "medium", "high"};
+
+static void applyStoredLive() {
+  int m = prefs.getInt("gpModel", 0), e = prefs.getInt("gpAtilgan", 0);
+  if (m > 0 && m < 3) linkSetModel(MODELLER[m]);
+  if (e > 0 && e < 4) linkSetSpeechEagerness(ATILGAN[e]);
+}
+
+static void komutArgumani(const char *q, char *out, size_t cap) {   // baştaki/sondaki boşluklar atılır, küçük harf
+  while (*q == ' ') q++;
+  size_t n = 0;
+  for (; *q && n + 1 < cap; q++) out[n++] = (char)tolower((unsigned char)*q);
+  while (n && (out[n - 1] == ' ' || out[n - 1] == '\r' || out[n - 1] == '\n')) n--;
+  out[n] = 0;
+}
+
+static void modelKomut(const char *q) {
+  char a[24];
+  komutArgumani(q, a, sizeof(a));
+  int i = -1;
+  if (!a[0]) i = -2;
+  else if (!strcmp(a, "varsayilan") || !strcmp(a, "default")) i = 0;
+  else if (!strcmp(a, "1.1") || !strcmp(a, "gpt-live-1.1")) i = 1;
+  else if (!strcmp(a, "1.2") || !strcmp(a, "gpt-live-1.2")) i = 2;
+  if (i == -1) { Log.println("[komut] /model 1.1 | 1.2 | varsayilan"); return; }
+  if (i >= 0) {
+    prefs.putInt("gpModel", i);
+    linkSetModel(MODELLER[i]);
+  }
+  Log.printf("[komut] ses modeli: %s%s (varsayılan %s, yedek %s); sonraki konuşmada geçerli\n", linkModelName(),
+             linkModelYedekte() ? " (seçili model reddedildi, yedekte)" : "", GPTLIVE_MODEL, GPTLIVE_MODEL_YEDEK);
+}
+
+static void atilganKomut(const char *q) {
+  char a[24];
+  komutArgumani(q, a, sizeof(a));
+  int i = -1;
+  if (!a[0]) i = -2;
+  else if (!strcmp(a, "varsayilan") || !strcmp(a, "default")) i = 0;
+  else if (!strcmp(a, "low") || !strcmp(a, "dusuk")) i = 1;
+  else if (!strcmp(a, "medium") || !strcmp(a, "orta")) i = 2;
+  else if (!strcmp(a, "high") || !strcmp(a, "yuksek")) i = 3;
+  if (i == -1) { Log.println("[komut] /atilganlik low | medium | high | varsayilan"); return; }
+  if (i >= 0) {
+    prefs.putInt("gpAtilgan", i);
+    linkSetSpeechEagerness(ATILGAN[i]);
+  }
+  const char *e = linkSpeechEagerness();
+  Log.printf("[komut] atılganlık (speech_eagerness): %s; sonraki konuşmada geçerli\n", e[0] ? e : "gönderilmiyor (sunucu: medium)");
 }
 
 // ---------------------------------------------------------------- Serial komutları
@@ -1481,6 +1537,9 @@ static size_t panelDurum(char *out, size_t cap) {
   d["ornekIndi"] = ornek.indirildi;
   d["nlp"] = echoNlpName(echoGetNlp());
   d["sesTonu"] = linkVoiceName();
+  d["model"] = linkModelName();             // 2.9.35
+  d["modelYedek"] = linkModelYedekte();
+  d["atilganlik"] = linkSpeechEagerness();
   d["tasima"] = linkTasimaAdi();
   eesDurumJson(d["ees"].to<JsonObject>());   // 2.9.34
 #ifdef NOVA_RTC
@@ -1875,6 +1934,10 @@ static bool slashCommand(const char *q) {
     Log.printf("[hafıza] %s\n", msg);
   } else if (!strncmp(q, "/ees", 4) && (q[4] == 0 || q[4] == ' ')) {
     eesKomut(q + 4);
+  } else if (!strncmp(q, "/model", 6) && (q[6] == 0 || q[6] == ' ' || q[6] == '\n' || q[6] == '\r')) {
+    modelKomut(q + 6);
+  } else if (!strncmp(q, "/atilganlik", 11) && (q[11] == 0 || q[11] == ' ' || q[11] == '\n' || q[11] == '\r')) {
+    atilganKomut(q + 11);
   } else if (!strncmp(q, "/oda", 4) && (q[4] == 0 || q[4] == ' ' || q[4] == '\n' || q[4] == '\r')) {
 #if ISIOLCER_ACIK
     odaIstek = true;
@@ -1903,6 +1966,7 @@ static void printHelp() {
   Log.println("[komut] D = ekran DMA aç/kapa (deneme; yeniden başlatınca geçerli)");
   Log.println("[komut] H = hafıza ve zamanlayıcılar; sayfada yazıyla: /unut 3, /unut hepsi, /iptal 2");
   Log.println("[komut] sayfada yazıyla: /oda = oda ısı ölçerini şimdi tara");
+  Log.println("[komut] sayfada yazıyla: /model 1.1|1.2|varsayilan (ses modeli), /atilganlik low|medium|high|varsayilan");
   Log.println("[komut] EES475 test kipi (sayfada ya da Serial'de satır olarak): /ees (durum), /ees bicim pcm24|pcm16|g711,");
   Log.println("[komut]   /ees yol ws_pcm_24k|ws_pcm_16k|ws_g711_8k|webrtc_opus_16k|hepsi, /ees opus <kb/sn> <karmaşıklık>,");
   Log.println("[komut]   /ees kosul <etiket>, /ees cumle <sayı> [ilk], /ees baslat, /ees durdur, /ees kayit sil, /ees ag ev|novatest");
@@ -2500,6 +2564,7 @@ void setup() {
   }
 #endif
   applyStoredVoice();
+  applyStoredLive();                        // 2.9.35
   {
     int h = prefs.getInt("spHiz", sestarzi::NORMAL), e = prefs.getInt("spEnerji", sestarzi::NORMAL);
     sesHiz = sestarzi::gecerli(h) ? h : sestarzi::NORMAL;
