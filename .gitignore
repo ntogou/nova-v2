@@ -6,6 +6,9 @@
 
 # Derlenmiş çıktılar (içine secrets.h ve kisisel.h düz metin olarak gömülür!)
 **/build/
+**/build_rtc/
+**/build_psrambss/
+**/build_rtc_psrambss/
 *.bin
 *.elf
 *.map
@@ -37,6 +40,7 @@ Thumbs.db
 
 # Kişiye özel: kişilik metni ve notlar
 **/kisilik_ozel.h
+**/yerel.h
 notlar/
 gelen/
 

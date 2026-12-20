@@ -17,6 +17,12 @@ struct TasimaSayac {
   uint32_t alinanBayt = 0, alinanMesaj = 0;
   size_t enBuyukMesaj = 0;
   uint32_t rttSon = 0, rttEnCok = 0, pong = 0, kayipYoklama = 0;   // ms; yoklama yoksa 0
+  // 2.9.34 (EES475): uygulama katmanındaki bayt sayaçları (TLS, RTP, UDP ve IP başlıkları hariç) ve giden sesin
+  // kodlama süresi. WebSocket: gönderilen / alınan WebSocket çerçeveleri; kodlama = base64 (+ 24 kHz'e çevirme ya
+  // da G.711 süzgeci). WebRTC: giden / gelen Opus paketleri + veri kanalı olayları; kodlama = Opus (20 ms çerçeve).
+  uint32_t agGiden = 0, agGelen = 0;
+  uint64_t kodUs = 0;                  // toplam kodlama süresi (µs)
+  uint32_t kodMs = 0;                  // kodlanan sesin süresi (ms): kodUs / kodMs = 1 ms ses başına µs
 };
 
 class Tasima {
@@ -96,9 +102,13 @@ class TasimaWs : public Tasima {
   bool olayGonder(size_t uzunluk) override { return ws_.send(WsClient::OP_TEXT, uzunluk); }
   bool sesGonder(const int16_t *pcm, size_t ornek) override {
     if (!sesYaz_) return false;
+    uint64_t t0 = usSaat_ ? usSaat_() : 0;
     size_t n = sesYaz_((char *)ws_.txPayload(), ws_.txPayloadCap(), pcm, ornek);
+    if (usSaat_) { kodUs_ += usSaat_() - t0; kodMs_ += (uint32_t)(ornek / 16); }
     return n && ws_.send(WsClient::OP_TEXT, n);
   }
+  // 2.9.34: kodlama süresi ölçümü için mikro saniye saati (kartta esp_timer_get_time; nullptr: ölçülmez)
+  void usSaatKur(uint64_t (*f)()) { usSaat_ = f; }
 
   int al() override {
     int r = ws_.poll();
@@ -122,6 +132,10 @@ class TasimaWs : public Tasima {
     s.rttEnCok = ws_.rttMax;
     s.pong = ws_.pongs;
     s.kayipYoklama = ws_.pingsLost;
+    s.agGiden = ws_.txBytes;
+    s.agGelen = ws_.rxBytes;
+    s.kodUs = kodUs_;
+    s.kodMs = kodMs_;
     return s;
   }
   void rttSifirla() override { ws_.rttLast = 0; }
@@ -137,4 +151,7 @@ class TasimaWs : public Tasima {
   WsClient ws_;
   SesYaz sesYaz_ = nullptr;
   size_t rxCap_ = 0;
+  uint64_t (*usSaat_)() = nullptr;
+  uint64_t kodUs_ = 0;
+  uint32_t kodMs_ = 0;
 };

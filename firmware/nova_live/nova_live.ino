@@ -89,6 +89,9 @@ static const char KISISEL[] = "";
 #include "psbuf.h"
 #include "psjson.h"
 #include "uyanma_ornek.h"
+#include "gptlive.h"
+#include "ees475.h"                               // 2.9.34: EES475 test kipi
+#include "esp_timer.h"
 
 #if ESP_ARDUINO_VERSION < ESP_ARDUINO_VERSION_VAL(3, 3, 12)
 #error "esp32 cekirdegi 3.3.12 ya da yenisi gerekli (Boards Manager)"
@@ -263,6 +266,12 @@ static char * yaziTamponu();
 static void printMemory();
 static bool slashCommand(const char *q);
 static void printHelp();
+static void eesAdim();
+static bool eesAktif();
+static bool eesKomut(const char *q);
+static void eesDurumJson(JsonObject e);
+static void eesKur();
+static void wifiBaslat(bool sonraki);
 static void handleCommand(char c);
 static void serialCommands();
 static void otaStarting();
@@ -367,6 +376,10 @@ static void deneyeAktar() {
 static volatile int sesHiz = sestarzi::NORMAL, sesEnerji = sestarzi::NORMAL;
 
 static void buildSystemText(char *buf, size_t cap) {
+  if (eesAktif()) {                              // 2.9.34: EES475 test kipi: kişilik, hafıza, gündem yok
+    snprintf(buf, cap, "%s", "Her söze yalnızca tek bir kısa Türkçe cümleyle cevap ver.");
+    return;
+  }
   static const char *const GUN[7] = {"Pazar", "Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi"};
   char when[96] = "";
   struct tm tm;
@@ -1042,6 +1055,7 @@ static void netTask(void *) {
       linkSetNetBusy(notHazir);
     }
     linkLoop();
+    eesAdim();                                   // 2.9.34: EES475 koşucusu
     bool aktif = linkState() != LINK_IDLE;
     if (oturumda && !aktif) {
       if (ramAsama == RAM_OTURUM) ramAsamaBasla(RAM_BOSTA);
@@ -1049,10 +1063,265 @@ static void netTask(void *) {
     }
     oturumda = aktif;
     if (ramAsama == RAM_ACILIS && ((wifiUpAt && millis() - wifiUpAt > 5000) || millis() > 60000)) ramAsamaBasla(RAM_BOSTA);
-    if (!notAdimi() && !gundemAdimi() && !isiolcerAdimi()) havaAdimi();
+    if (!eesAktif() && !notAdimi() && !gundemAdimi() && !isiolcerAdimi()) havaAdimi();   // testte arka plan işi yok
     vTaskDelay(pdMS_TO_TICKS(linkState() == LINK_IDLE ? 20 : (transport.available() > 0 ? 1 : 2)));
   }
 }
+// ---------------------------------------------------------------- EES475 test kipi (2.9.34)
+// Ders projesi ölçümü (NOVA_V2_EES475_TEST_KIPI.md): dört ses yolu (ws_pcm_24k, ws_pcm_16k, ws_g711_8k,
+// webrtc_opus_16k) aynı cümlelerle. Cümleler panelden flaşa yüklenir (ees475.cpp), koşucu (ees475_kosucu.h) ağ
+// görevinde çalışır, her cümle için bir JSON satırı flaştaki kayda yazılır (panelden "Kaydı indir").
+// Komutlar sayfada ya da Serial'de satır olarak: /ees ... (printHelp). Ayarlar kartta saklanır.
+static ees475::Ayar eesAyar;
+static int eesOpBit = RTC_OPUS_BIT_HIZI, eesOpKar = RTC_OPUS_KARMASIKLIK;   // test kipinin Opus ayarı
+static int sesBicimi = GPTLIVE_AUDIO_RATE == 16000 ? gptlive::BICIM_PCM16 : gptlive::BICIM_PCM24;   // normal kullanımın biçimi
+static int agKip = 0;                            // 0: kayıtlı ağ (bulunamazsa NovaTest de denenir), 1: yalnızca NovaTest
+static bool agNovaTest = false;                  // şu an denenen ağ NovaTest mi
+static bool eesOncekiAraya = false, eesOncekiUyan = true;
+static char eesSonBilgi[128] = "";
+static const char NOVATEST_SSID[] = "NovaTest", NOVATEST_PASS[] = "12345678";
+
+static bool eesAktif() { return ees475::kosucu.aktif(); }
+static void eesAdim() { ees475::kosucu.adim(); }
+
+static void wifiBaslat(bool sonraki) {
+  if (agKip == 1) agNovaTest = true;
+  else agNovaTest = sonraki ? !agNovaTest : false;
+  const char *ssid = agNovaTest ? NOVATEST_SSID : (const char *)WIFI_SSID;
+  WiFi.begin(ssid, agNovaTest ? NOVATEST_PASS : (const char *)WIFI_PASS);
+  if (!sonraki || agNovaTest) Log.printf("[ağ] WiFi'ye bağlanılıyor: %s%s\n", ssid, agNovaTest && agKip == 0 ? " (kayıtlı ağ bulunamadı)" : "");
+}
+
+// ---- koşucunun ortamı (ağ görevinde çağrılır)
+static uint32_t eesMs() { return millis(); }
+static bool eesYolHazirla(int y) {
+  if (y == ees475::Y_OPUS) {
+#ifdef NOVA_RTC
+    if (!rtcHazir) return false;
+    rtcOpusAyarla(eesOpBit, eesOpKar);
+    linkTasimaIste(&rtcTasima);
+    return true;
+#else
+    return false;
+#endif
+  }
+  gptlive::setBicim(y == ees475::Y_G711 ? gptlive::BICIM_G711 : y == ees475::Y_PCM16 ? gptlive::BICIM_PCM16 : gptlive::BICIM_PCM24);
+#ifdef NOVA_RTC
+  linkTasimaIste(nullptr);                       // WebSocket
+#endif
+  return true;
+}
+static void eesUyandir() { linkWake(); }
+static void eesUyut() { linkSleep(); }
+static bool eesBosta() { return linkState() == LINK_IDLE; }
+static ees475::Sayac eesSayac() {
+  ees475::Sayac s;
+  linkSayaclar(&s.giden, &s.gelen, &s.kodUs, &s.kodMs);
+  return s;
+}
+static uint32_t eesRam() { return (uint32_t)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024); }
+static int eesOpusBit() {
+#ifdef NOVA_RTC
+  return rtcOpusBit();
+#else
+  return eesOpBit;
+#endif
+}
+static int eesOpusKar() {
+#ifdef NOVA_RTC
+  return rtcOpusKar();
+#else
+  return eesOpKar;
+#endif
+}
+static void eesSatir(const char *j) {
+  Log.printf("[ees475] %s\n", j);
+  if (!ees475::kayitEkle(j)) Log.println("[ees475] UYARI: kayıt flaşa yazılamadı (dolu olabilir: indir ve \"/ees kayit sil\")");
+}
+static void eesBilgi(const char *b) {
+  Log.printf("[ees475] %s\n", b);
+  snprintf(eesSonBilgi, sizeof(eesSonBilgi), "%s", b);
+  char sat[260];
+  struct tm tm;
+  if (getLocalTime(&tm, 0) && tm.tm_year > 120)
+    snprintf(sat, sizeof(sat), "# %02d.%02d %02d:%02d:%02d %s | %s", tm.tm_mday, tm.tm_mon + 1, tm.tm_hour, tm.tm_min, tm.tm_sec, FW_VERSION, b);
+  else
+    snprintf(sat, sizeof(sat), "# %s | %s", FW_VERSION, b);
+  ees475::kayitEkle(sat);
+}
+// Test bitti ya da durdu: kullanıcının ayarları geri gelir (ağ görevinde)
+static void eesBitti() {
+  linkSetBargeIn(eesOncekiAraya);
+  linkSetWakeEnabled(eesOncekiUyan);
+  gptlive::setBicim(sesBicimi);
+#ifdef NOVA_RTC
+  rtcOpusAyarla(RTC_OPUS_BIT_HIZI, RTC_OPUS_KARMASIKLIK);
+  linkTasimaIste(rtcHazir && rtcSecili ? &rtcTasima : nullptr);
+#endif
+}
+
+static void eesKur() {
+  bool depo = ees475::depoBasla();
+  ees475::Ortam o;
+  o.ms = eesMs;
+  o.cumleOrnek = ees475::cumleOrnek;
+  o.cumleKonusan = ees475::cumleKonusan;
+  o.cumleOku = ees475::cumleOku;
+  o.yolHazirla = eesYolHazirla;
+  o.uyandir = eesUyandir;
+  o.uyut = eesUyut;
+  o.bosta = eesBosta;
+  o.sayac = eesSayac;
+  o.ramKb = eesRam;
+  o.opusBit = eesOpusBit;
+  o.opusKar = eesOpusKar;
+  o.satir = eesSatir;
+  o.bilgi = eesBilgi;
+  o.bitti = eesBitti;
+  o.bellek = [](size_t n) -> void * { return psAlloc(n); };
+  if (!ees475::kosucu.kur(o)) Log.println("[ees475] UYARI: bellek ayrılamadı; test kipi çalışmaz");
+  int y = prefs.getInt("eesYol", ees475::Y_HEPSI);
+  eesAyar.yol = y == ees475::Y_HEPSI || (y >= 0 && y < ees475::YOL_N) ? y : ees475::Y_HEPSI;
+  eesAyar.cumleN = prefs.getInt("eesN", 10);
+  eesAyar.ilkCumle = prefs.getInt("eesIlk", 0);
+  snprintf(eesAyar.kosul, sizeof(eesAyar.kosul), "%s", prefs.getString("eesKos", "ref").c_str());
+  eesOpBit = prefs.getInt("opBit", RTC_OPUS_BIT_HIZI);
+  eesOpKar = prefs.getInt("opKar", RTC_OPUS_KARMASIKLIK);
+  int b = prefs.getInt("sesBic", sesBicimi);
+  if (b >= gptlive::BICIM_PCM24 && b <= gptlive::BICIM_G711) sesBicimi = b;
+  gptlive::setBicim(sesBicimi);
+  agKip = prefs.getInt("agKip", 0) == 1 ? 1 : 0;
+  char d[120];
+  ees475::depoDurum(d, sizeof(d));
+  Log.printf("[ees475] %s | ses biçimi %s | test: yol %s, koşul %s, %d cümle, Opus %d kb/sn karmaşıklık %d | ağ %s%s\n", d,
+             gptlive::bicimAdi(sesBicimi), ees475::yolKodu(eesAyar.yol), eesAyar.kosul, eesAyar.cumleN, eesOpBit / 1000, eesOpKar,
+             agKip ? "NovaTest" : "kayıtlı (yoksa NovaTest)", depo ? "" : " | UYARI: depo yok");
+}
+
+static void eesDurumJson(JsonObject e) {
+  auto &k = ees475::kosucu;
+  e["aktif"] = k.aktif();
+  e["kip"] = k.kipAdi();
+  e["yol"] = ees475::yolKodu(k.aktif() ? k.yol() : eesAyar.yol);
+  e["ayarYol"] = ees475::yolKodu(eesAyar.yol);
+  e["kosul"] = k.aktif() ? k.ayar().kosul : eesAyar.kosul;
+  e["cumleN"] = eesAyar.cumleN;
+  e["ilk"] = eesAyar.ilkCumle + 1;
+  e["cumle"] = k.cumle() + 1;
+  e["biten"] = k.bitenCumle();
+  e["toplam"] = k.toplamCumle();
+  e["yuklu"] = ees475::yukluSayi();
+  e["maske"] = ees475::yukluMaske();
+  e["bicim"] = gptlive::bicimAdi(sesBicimi);
+  e["opusBit"] = eesOpBit / 1000;
+  e["opusKar"] = eesOpKar;
+  e["ag"] = agKip ? "novatest" : "ev";
+  e["ssid"] = wifiUp ? WiFi.SSID() : String("");
+  e["kayitSatir"] = ees475::kayitSatir();
+  e["kayitKB"] = (unsigned)(ees475::kayitBoy() / 1024);
+  e["kayitKapKB"] = (unsigned)(ees475::kayitKap() / 1024);
+  e["bilgi"] = (const char *)eesSonBilgi;
+}
+
+// "/ees ..." (sayfa ya da Serial; ana döngü). q: "/ees"den sonrası
+static bool eesKomut(const char *q) {
+  char b[120];
+  snprintf(b, sizeof(b), "%s", q);
+  char *kay = nullptr;
+  char *k = strtok_r(b, " \t", &kay);
+  char *a1 = k ? strtok_r(nullptr, " \t", &kay) : nullptr;
+  char *a2 = a1 ? strtok_r(nullptr, " \t", &kay) : nullptr;
+  auto &kos = ees475::kosucu;
+  bool bosta = linkState() == LINK_IDLE && !kos.aktif();
+  if (!k || !strcmp(k, "durum")) {
+    char d[120];
+    ees475::depoDurum(d, sizeof(d));
+    Log.printf("[ees475] %s | %s | ses biçimi %s | yol %s, koşul %s, s%02d..s%02d, Opus %d kb/sn karmaşıklık %d | ağ %s (%s)\n",
+               kos.aktif() ? kos.kipAdi() : "boşta", d, gptlive::bicimAdi(sesBicimi), ees475::yolKodu(eesAyar.yol), eesAyar.kosul,
+               eesAyar.ilkCumle + 1, eesAyar.ilkCumle + eesAyar.cumleN, eesOpBit / 1000, eesOpKar, agKip ? "NovaTest" : "kayıtlı",
+               wifiUp ? WiFi.SSID().c_str() : "bağlı değil");
+    return true;
+  }
+  if (!strcmp(k, "baslat")) {
+    if (kos.aktif()) { Log.println("[ees475] zaten çalışıyor"); return true; }
+    if (otaActive) return true;
+    eesOncekiAraya = linkBargeIn();
+    eesOncekiUyan = wakeMode() != WAKE_OFF;
+    linkSetBargeIn(false);                         // dört yolda da araya girme kapalı
+    linkSetWakeEnabled(false);
+    kos.baslat(eesAyar);
+    return true;
+  }
+  if (!strcmp(k, "durdur")) { kos.durdur(); return true; }
+  if (!strcmp(k, "kayit")) {
+    if (a1 && !strcmp(a1, "sil")) {
+      if (kos.aktif()) { Log.println("[ees475] test sürerken kayıt silinmez"); return true; }
+      Log.printf("[ees475] kayıt %s\n", ees475::kayitSil() ? "silindi" : "SİLİNEMEDİ");
+    } else {
+      Log.printf("[ees475] kayıt: %d satır, %u KB (panelde \"Kaydı indir\")\n", ees475::kayitSatir(), (unsigned)(ees475::kayitBoy() / 1024));
+    }
+    return true;
+  }
+  if (!strcmp(k, "bicim")) {
+    int v = a1 ? (!strcmp(a1, "pcm24") ? gptlive::BICIM_PCM24 : !strcmp(a1, "pcm16") ? gptlive::BICIM_PCM16 : !strcmp(a1, "g711") ? gptlive::BICIM_G711 : -1) : -1;
+    if (v < 0) { Log.println("[ees475] /ees bicim pcm24 | pcm16 | g711"); return true; }
+    if (!bosta) { Log.println("[ees475] ses biçimi yalnızca uykudayken değişir"); return true; }
+    sesBicimi = v;
+    gptlive::setBicim(v);
+    prefs.putInt("sesBic", v);
+    Log.printf("[ees475] ses biçimi %s (sonraki oturumda; WebSocket'te geçerli, WebRTC'de Opus)\n", gptlive::bicimAdi(v));
+    return true;
+  }
+  if (kos.aktif()) { Log.println("[ees475] test sürerken ayar değişmez; önce /ees durdur"); return true; }
+  if (!strcmp(k, "yol")) {
+    int y = ees475::yolBul(a1);
+    if (y < -1) { Log.println("[ees475] /ees yol ws_pcm_24k | ws_pcm_16k | ws_g711_8k | webrtc_opus_16k | hepsi"); return true; }
+    eesAyar.yol = y;
+    prefs.putInt("eesYol", y);
+  } else if (!strcmp(k, "opus")) {
+    int bit = a1 ? atoi(a1) : 0, kar = a2 ? atoi(a2) : eesOpKar;
+    if (bit > 0 && bit <= 64) bit *= 1000;
+    if (bit < 6000 || bit > 64000 || kar < 0 || kar > 10) { Log.println("[ees475] /ees opus <6-64 kb/sn> <karmaşıklık 0-10>"); return true; }
+    eesOpBit = bit;
+    eesOpKar = kar;
+    prefs.putInt("opBit", bit);
+    prefs.putInt("opKar", kar);
+  } else if (!strcmp(k, "kosul")) {
+    if (!a1) { Log.println("[ees475] /ees kosul <etiket> (ref, bw_100k, loss_3p ...)"); return true; }
+    snprintf(eesAyar.kosul, sizeof(eesAyar.kosul), "%s", a1);
+    prefs.putString("eesKos", eesAyar.kosul);
+  } else if (!strcmp(k, "cumle")) {
+    int n = a1 ? atoi(a1) : 0, ilk = a2 ? atoi(a2) - 1 : 0;
+    if (n < 1 || n > 20 || ilk < 0 || ilk + n > 20) { Log.println("[ees475] /ees cumle <sayı 1-20> [ilk cümle, 1'den]"); return true; }
+    eesAyar.cumleN = n;
+    eesAyar.ilkCumle = ilk;
+    prefs.putInt("eesN", n);
+    prefs.putInt("eesIlk", ilk);
+  } else if (!strcmp(k, "sil")) {
+    int i = a1 && !strcmp(a1, "hepsi") ? -1 : (a1 ? atoi(a1 + (a1[0] == 's')) - 1 : -2);
+    if (i < -1 || i >= 20) { Log.println("[ees475] /ees sil <1-20 | hepsi>"); return true; }
+    Log.printf("[ees475] cümle %s\n", ees475::cumleSil(i) ? "silindi" : "silinemedi");
+    return true;
+  } else if (!strcmp(k, "ag")) {
+    int m = a1 && !strcmp(a1, "novatest") ? 1 : (a1 && !strcmp(a1, "ev") ? 0 : -1);
+    if (m < 0) { Log.println("[ees475] /ees ag ev | novatest"); return true; }
+    if (linkState() != LINK_IDLE) { Log.println("[ees475] ağ yalnızca uykudayken değişir"); return true; }
+    agKip = m;
+    prefs.putInt("agKip", m);
+    Log.printf("[ees475] ağ: %s; yeniden bağlanılıyor (panel yeni ağdaki adreste açılır: nova.local)\n", m ? "NovaTest" : "kayıtlı ağ");
+    WiFi.disconnect();
+    wifiBaslat(false);
+    lastWifiKick = millis();
+    return true;
+  } else {
+    Log.printf("[ees475] bilinmeyen komut: %s ('?' ile liste)\n", k);
+    return true;
+  }
+  Log.printf("[ees475] ayar: yol %s, koşul %s, s%02d..s%02d, Opus %d kb/sn karmaşıklık %d\n", ees475::yolKodu(eesAyar.yol), eesAyar.kosul,
+             eesAyar.ilkCumle + 1, eesAyar.ilkCumle + eesAyar.cumleN, eesOpBit / 1000, eesOpKar);
+  return true;
+}
+
 // ---------------------------------------------------------------- cihaz araçları (Aşama 5)
 // Arka modelin çağırdığı araçlar ağ görevinde çalışır. Kalıcı kayıt (prefs) ve ekran ana döngüde yapılır.
 static volatile bool kaydetSes = false;
@@ -1213,6 +1482,7 @@ static size_t panelDurum(char *out, size_t cap) {
   d["nlp"] = echoNlpName(echoGetNlp());
   d["sesTonu"] = linkVoiceName();
   d["tasima"] = linkTasimaAdi();
+  eesDurumJson(d["ees"].to<JsonObject>());   // 2.9.34
 #ifdef NOVA_RTC
   d["rtcVar"] = rtcHazir;
 #else
@@ -1285,7 +1555,7 @@ static void hookTool(const char *name, const char *args, char *out, size_t cap) 
   if (*etiket) uiSetEtkinlik(etiket);
   aracCalistir(name, args, out, cap);
 }
-static void hookLine(bool user, const char *text) { notKonusmaEkle(user, text); }
+static void hookLine(bool user, const char *text) { if (!eesAktif()) notKonusmaEkle(user, text); }   // 2.9.34: testte not yok
 
 // Oturum kapanınca konuşma not çıkarmaya sıraya alınır. 2.9.9: ağ görevinde (netTask) çağrılır. Konuşmayı
 // biriktiren (hookLine), sıraya alan ve modele yollayan (notAdimi) artık aynı görev: kilit gerekmez.
@@ -1298,6 +1568,7 @@ static void oturumSonu() {
 
 // Yerel yedek: "sesi kıs / aç / yüzde 40 yap" modeli beklemeden uygulanır
 static void hookHeard(const char *t) {
+  if (eesAktif()) return;                        // 2.9.34: test cümleleri komut sayılmaz
   int v = sesliSesKomutu(t, spkGetVolume());
   if (v < 0) return;
   spkSetVolume(v);
@@ -1350,6 +1621,7 @@ static void alarmZili() {
 }
 
 static void pumpZamanlayici() {
+  if (eesAktif()) return;                        // 2.9.34: test sürerken zamanlayıcılar bekler (bitince çalar)
   static uint32_t son = 0;
   uint32_t now = millis();
   if (notifyAt && (int32_t)(now - notifyAt) >= 0) { notifyAt = 0; linkNotify(notifyText); }
@@ -1601,6 +1873,8 @@ static bool slashCommand(const char *q) {
   } else if (!strncmp(q, "/iptal ", 7)) {
     hafiza::iptal(q + 7, msg, 6144);
     Log.printf("[hafıza] %s\n", msg);
+  } else if (!strncmp(q, "/ees", 4) && (q[4] == 0 || q[4] == ' ')) {
+    eesKomut(q + 4);
   } else if (!strncmp(q, "/oda", 4) && (q[4] == 0 || q[4] == ' ' || q[4] == '\n' || q[4] == '\r')) {
 #if ISIOLCER_ACIK
     odaIstek = true;
@@ -1629,6 +1903,9 @@ static void printHelp() {
   Log.println("[komut] D = ekran DMA aç/kapa (deneme; yeniden başlatınca geçerli)");
   Log.println("[komut] H = hafıza ve zamanlayıcılar; sayfada yazıyla: /unut 3, /unut hepsi, /iptal 2");
   Log.println("[komut] sayfada yazıyla: /oda = oda ısı ölçerini şimdi tara");
+  Log.println("[komut] EES475 test kipi (sayfada ya da Serial'de satır olarak): /ees (durum), /ees bicim pcm24|pcm16|g711,");
+  Log.println("[komut]   /ees yol ws_pcm_24k|ws_pcm_16k|ws_g711_8k|webrtc_opus_16k|hepsi, /ees opus <kb/sn> <karmaşıklık>,");
+  Log.println("[komut]   /ees kosul <etiket>, /ees cumle <sayı> [ilk], /ees baslat, /ees durdur, /ees kayit sil, /ees ag ev|novatest");
   Log.println("[komut] + / - = ses, t = iki amfi, l = sol, r = sağ, m = mikrofon testi, ? = bu liste");
   Log.println("[komut] g = gürlük testi: en yüksek temiz seviyede kısa melodi (uzaktan dinlemek için)");
   Log.println("[komut] c = mikrofonları canlı izle (arıza bulma: LED yeşil = var, kırmızı = yok)");
@@ -1699,7 +1976,24 @@ static void handleCommand(char c) {
 }
 
 static void serialCommands() {
-  while (Serial.available()) handleCommand((char)Serial.read());
+  // 2.9.34: '/' ile başlayan satır Serial'den de yazılı komut (ör. "/ees yol g711"); satır sonuna kadar toplanır
+  static char satir[120];
+  static int satirN = -1;
+  while (Serial.available()) {
+    char c = (char)Serial.read();
+    if (satirN < 0 && c == '/') satirN = 0;
+    if (satirN >= 0) {
+      if (c == '\n' || c == '\r') {
+        satir[satirN] = 0;
+        if (satirN > 1 && !otaActive) slashCommand(satir);
+        satirN = -1;
+      } else if (satirN + 1 < (int)sizeof(satir)) {
+        satir[satirN++] = c;
+      }
+      continue;
+    }
+    handleCommand(c);
+  }
   for (int c; (c = netReadCommand()) >= 0;) handleCommand((char)c);
   static char q[200];
   if (netReadQuestion(q, sizeof(q)) && !otaActive && !slashCommand(q)) {
@@ -1739,7 +2033,7 @@ static void netTick() {
   if (up && !wifiUp) {
     wifiUp = true;
     wifiUpAt = millis() | 1;
-    Log.printf("[ağ] WiFi bağlandı: %s (%d dBm)\n", WiFi.localIP().toString().c_str(), WiFi.RSSI());
+    Log.printf("[ağ] WiFi bağlandı: %s, %s (%d dBm)\n", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str(), WiFi.RSSI());
     modemPingBaslat();
     tcpPencereYaz();
     configTime(3 * 3600, 0, "pool.ntp.org", "time.google.com");     // Türkiye saati (UTC+3)
@@ -1755,6 +2049,17 @@ static void netTick() {
     ph.kayitBirak = echoRecResume;
     ph.ornekAl = panelOrnekAl;
     ph.ornekIndi = panelOrnekIndi;
+    ph.eesYukleBasla = ees475::yukleBasla;          // 2.9.34
+    ph.eesYukleYaz = ees475::yukleYaz;
+    ph.eesYukleBitir = ees475::yukleBitir;
+    ph.eesKayitBoy = ees475::kayitBoy;
+    ph.eesKayitOku = ees475::kayitOku;
+    ph.eesDurum = [](char *out, size_t cap) -> size_t {
+      JsonDocument d(psJsonAlloc());
+      eesDurumJson(d.to<JsonObject>());
+      size_t n = serializeJson(d, out, cap);
+      return n < cap ? n : 0;
+    };
     netSetPanel(ph);
     netStart(oh);                                // yalnızca ilk bağlantıda kurulur
     if (netEnabled()) {                          // kablo takılı değilken adresi görmek için
@@ -1771,7 +2076,7 @@ static void netTick() {
   if (!up && now - lastWifiKick > 20000) {
     lastWifiKick = now;
     WiFi.disconnect();
-    WiFi.begin(WIFI_SSID, WIFI_PASS);
+    wifiBaslat(true);                            // 2.9.34: kayıtlı ağ bulunamazsa sıradaki denemede NovaTest
   }
   linkSetNetUp(up);
 
@@ -1985,7 +2290,8 @@ static void maintenanceLoop(const char *screen, const char *const *lines, int nL
   uiText("nova", screen, true);
   WiFi.mode(WIFI_STA);
   WiFi.setHostname(HOSTNAME);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  agKip = prefs.getInt("agKip", 0) == 1 ? 1 : 0;   // 2.9.34: NovaTest seçiliyse güvenli kipte de oraya
+  wifiBaslat(false);
   uint32_t lastMsg = 0;
   bool up = false;
   for (;;) {
@@ -2137,6 +2443,11 @@ void setup() {
   hooks.heard = hookHeard;
   hooks.line = hookLine;
   hooks.backendText = buildBackendText;
+  eesKur();                                      // 2.9.34: EES475 test kipi (depo, ayarlar, koşucu)
+  hooks.testKipi = eesAktif;
+  hooks.testSes = [](int16_t *f, size_t n, bool b) { return ees475::kosucu.ses(f, n, b); };
+  hooks.testOlay = [](int o, uint32_t d, const char *y) { ees475::kosucu.olay(o, d, y); };
+  hooks.usNow = []() -> uint64_t { return (uint64_t)esp_timer_get_time(); };
   {
     AracOrtam o;
     o.ses = aracSes;
@@ -2219,9 +2530,8 @@ void setup() {
   WiFi.setSleep(false);               // ses için düşük gecikme
   WiFi.setHostname(HOSTNAME);
   WiFi.setAutoReconnect(true);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  wifiBaslat(false);
   lastWifiKick = millis();
-  Log.printf("[ağ] WiFi'ye bağlanılıyor: %s\n", WIFI_SSID);
 }
 
 // Net sözle Nova'nın sesi kısıldı (2.9.16): zamanıyla kayda, [sen] / [kapı] / söz kesildi satırlarının yanına.

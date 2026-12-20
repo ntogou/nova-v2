@@ -9,6 +9,8 @@ g++ -std=gnu++17 -O1 -g -Wall -Wno-unused-function -DNOVA_HOST_TEST -I"$H" -I"$N
 g++ -std=gnu++17 -O1 -g -Wall -DNOVA_HOST_TEST -I"$H" -I"$N" -o "$H/t_arac" "$H/arac_test.cpp" "$N/hafiza.cpp" "$N/araclar.cpp" "$N/hava.cpp" "$N/notcikar.cpp" "$N/gundem.cpp" "$N/agistek.cpp" "$N/isiolcer.cpp" 2>&1 | grep -v "^$" | head -20
 # Yankı silmenin donanımdan bağımsız parçaları: ./t_echo
 g++ -std=gnu++17 -O2 -Wall -I"$N" -o "$H/t_echo" "$H/echo_test.cpp" 2>&1 | grep -v "^$" | head -20
+# G.711 yolu (2.9.34, EES475): kodlayıcı/çözücü, süzgeçler, audio/pcmu. Doğrulama vektörleri: ./t_g711 <klasör>
+g++ -std=gnu++17 -O1 -g -Wall -DNOVA_HOST_TEST -I"$H" -I"$N" -o "$H/t_g711" "$H/g711_test.cpp" "$N/gptlive.cpp" 2>&1 | grep -v "^$" | head -20
 # Ekran çizimi ve yazı tamponu (AddressSanitizer ile): ./t_ekran
 g++ -std=gnu++17 -O1 -g -Wall -fsanitize=address,undefined -fno-omit-frame-pointer -I"$N" -o "$H/t_ekran" "$H/ekran_test.cpp" "$N/ekran.cpp" 2>&1 | grep -v "^$" | head -20
 # Özel uyandırma motoru (2.9.33, uyanma_mww.cpp + gömülü "Hey Nova" modeli): TFLite Micro gerekir, yalnızca

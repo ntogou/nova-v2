@@ -114,6 +114,7 @@ struct Olcum {
   uint32_t gidenPaket, gidenBayt, gonderHata;
   uint32_t gelenPaket, gelenBayt;
   uint32_t olay, olayBayt, enBuyukOlay, kanalHata;
+  uint32_t olayGidenBayt;              // 2.9.34: veri kanalından giden olaylar
   uint32_t kodN, kodEnCokUs, sifirN, onbellekN;
   uint64_t kodUs, sifirUs, cozUs;
   uint32_t cozN, cozEnCokUs, cozHata;
@@ -125,6 +126,8 @@ struct Olcum {
 };
 
 portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
+volatile int istenenBit = RTC_OPUS_BIT_HIZI, istenenKar = RTC_OPUS_KARMASIKLIK;   // 2.9.34
+const uint32_t OPUS_YIGIN_BUYUK = 64 * 1024;   // karmaşıklık > 1: yığın PSRAM'de ve büyük (iç RAM'deki 26 KB yetmeyebilir)
 
 struct Durum {
   // açılışta bir kez
@@ -142,6 +145,9 @@ struct Durum {
   RingbufHandle_t rbOlay = nullptr, rbGelen = nullptr, rbSes = nullptr, rbMik = nullptr;
   void *enc = nullptr, *dec = nullptr;
   int encCikis = 0;
+  // 2.9.34 (EES475): Opus ayarı çalışma anında (sonraki oturumda geçerli; görev başında uygulanır)
+  int etkinBit = RTC_OPUS_BIT_HIZI, etkinKar = RTC_OPUS_KARMASIKLIK;
+  uint32_t yiginBos = 0;               // kodlama görevinin yığınında en az kalan (bayt; oturum sonunda yazılır)
   char *teklif = nullptr, *cevap = nullptr, *bekleyen = nullptr;
   // bağlantı
   esp_peer_handle_t peer = nullptr;
@@ -358,6 +364,8 @@ void opusKurGorevi(void *) {
   int inSz = 0, outSz = 0;
   if (ok) esp_opus_enc_get_frame_size(R.enc, &inSz, &outSz);
   R.encCikis = outSz > 0 ? outSz : 1500;
+  R.etkinBit = RTC_OPUS_BIT_HIZI;
+  R.etkinKar = RTC_OPUS_KARMASIKLIK;
   esp_opus_dec_cfg_t d = {};
   d.sample_rate = SPK_RATE;            // hoparlör yolunun hızı: çevirici gerekmez
   d.channel = 1;
@@ -372,9 +380,44 @@ void opusKurGorevi(void *) {
   vTaskDeleteWithCaps(nullptr);
 }
 
+// 2.9.34: istenen bit hızı / karmaşıklık farklıysa kodlayıcıyı ayarla (görevin başında, kodlama yokken).
+// Karmaşıklığın ayarlayıcısı yok: kodlayıcı kapatılıp yeni ayarla açılır.
+void opusAyarUygula() {
+  int b = istenenBit, k = istenenKar;
+  if (k != R.etkinKar || !R.enc) {
+    if (R.enc) esp_opus_enc_close(R.enc);
+    R.enc = nullptr;
+    esp_opus_enc_config_t c = ESP_OPUS_ENC_CONFIG_DEFAULT();
+    c.sample_rate = MIC_RATE;
+    c.channel = 1;
+    c.bitrate = b;
+    c.frame_duration = ESP_OPUS_ENC_FRAME_DURATION_20_MS;
+    c.application_mode = ESP_OPUS_ENC_APPLICATION_VOIP;
+    c.complexity = k;
+    c.enable_fec = RTC_OPUS_FEC != 0;
+    if (esp_opus_enc_open(&c, sizeof(c), &R.enc) != ESP_AUDIO_ERR_OK || !R.enc) {
+      R.enc = nullptr;
+      logLine("[rtc] HATA: Opus kodlayıcı %d kb/sn, karmaşıklık %d ile açılamadı", b / 1000, k);
+      return;
+    }
+    int inSz = 0, outSz = 0;
+    esp_opus_enc_get_frame_size(R.enc, &inSz, &outSz);
+    if (outSz > R.encCikis) {
+      uint8_t *yeni = (uint8_t *)heap_caps_malloc((size_t)outSz, MALLOC_CAP_SPIRAM);
+      if (yeni) { heap_caps_free(R.paket); R.paket = yeni; R.encCikis = outSz; }
+    }
+    R.etkinKar = k;
+    R.etkinBit = b;
+  } else if (b != R.etkinBit) {
+    if (esp_opus_enc_set_bitrate(R.enc, b) == ESP_AUDIO_ERR_OK) R.etkinBit = b;
+    else logLine("[rtc] UYARI: Opus bit hızı %d kb/sn yapılamadı", b / 1000);
+  }
+}
+
 // Oturum boyunca (nova_opus, çekirdek 0): mikrofon -> Opus -> ses izi.
 void opusGorevi(void *) {
-  esp_opus_enc_reset(R.enc);           // önceki oturumun süzgeç durumları taşınmasın
+  opusAyarUygula();
+  if (R.enc) esp_opus_enc_reset(R.enc);           // önceki oturumun süzgeç durumları taşınmasın
   uint8_t *paket = R.paket;
   // Sessizlik önbelleği (2.9.21, 2.9.24 düzeltmesi): 32 kb/sn'de 20 ms paket 80 bayt (64'ten büyük); 160 B pay.
   // Art arda RTC_SESSIZ_ONBELLEK sıfır çerçeve kodlandıktan sonra son paket aynen yollanır.
@@ -411,6 +454,7 @@ void opusGorevi(void *) {
         size_t boy = 0;
         uint32_t us = 0;
         bool onbellek = m->sifir && sessizN && sifirArdisik >= RTC_SESSIZ_ONBELLEK;
+        if (!R.enc) { vRingbufferReturnItem(R.rbMik, m); continue; }   // 2.9.34: kodlayıcı açılamadı
         if (onbellek) {
           veri = sessiz;
           boy = sessizN;
@@ -473,6 +517,7 @@ void opusGorevi(void *) {
       nefes();
     }
   }
+  R.yiginBos = (uint32_t)uxTaskGetStackHighWaterMark(nullptr) * sizeof(StackType_t);
   R.opusBitti = true;
   vTaskDeleteWithCaps(nullptr);
 }
@@ -530,7 +575,8 @@ void opusCozGorevi(void *) {
 bool opusBaslat() {
   size_t bos = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
   size_t blok = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  bool ic = bos >= RTC_OPUS_IC_YIGIN + RTC_OPUS_IC_PAY && blok >= RTC_OPUS_IC_YIGIN + 1024;
+  bool buyuk = istenenKar > 1;          // 2.9.34: yüksek karmaşıklık daha çok yığın ister (ölçülmedi): PSRAM'de 64 KB
+  bool ic = !buyuk && bos >= RTC_OPUS_IC_YIGIN + RTC_OPUS_IC_PAY && blok >= RTC_OPUS_IC_YIGIN + 1024;
   R.opusCalis = true;
   R.opusBitti = false;
   R.cozBitti = false;
@@ -541,7 +587,7 @@ bool opusBaslat() {
                                               RTC_OPUS_CEKIRDEK, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) == pdPASS;
   R.opusIc = kuruldu;
   if (!kuruldu)
-    kuruldu = xTaskCreatePinnedToCoreWithCaps(opusGorevi, "nova_opus", OPUS_YIGIN, nullptr, RTC_OPUS_ONCELIK, &h,
+    kuruldu = xTaskCreatePinnedToCoreWithCaps(opusGorevi, "nova_opus", buyuk ? OPUS_YIGIN_BUYUK : OPUS_YIGIN, nullptr, RTC_OPUS_ONCELIK, &h,
                                               RTC_OPUS_CEKIRDEK, MALLOC_CAP_SPIRAM) == pdPASS;
   R.cozIc = false;
   if (kuruldu) {
@@ -578,9 +624,9 @@ bool opusBaslat() {
     logLine("[rtc] HATA: Opus görevleri kurulamadı (iç RAM boş %u KB, PSRAM'de de yer yok)", (unsigned)(bos / 1024));
     return false;
   }
-  logLine("[rtc] Opus görevi: yığın %s (%u KB, çekirdek %d) + çözme %s (%u KB, çekirdek %d); iç RAM boş %u -> %u KB",
-          R.opusIc ? "iç RAM'de" : "PSRAM'de",
-          (unsigned)((R.opusIc ? RTC_OPUS_IC_YIGIN : OPUS_YIGIN) / 1024), RTC_OPUS_CEKIRDEK,
+  logLine("[rtc] Opus görevi (%d kb/sn, karmaşıklık %d): yığın %s (%u KB, çekirdek %d) + çözme %s (%u KB, çekirdek %d); iç RAM boş %u -> %u KB",
+          istenenBit / 1000, istenenKar, R.opusIc ? "iç RAM'de" : "PSRAM'de",
+          (unsigned)((R.opusIc ? RTC_OPUS_IC_YIGIN : (buyuk ? OPUS_YIGIN_BUYUK : OPUS_YIGIN)) / 1024), RTC_OPUS_CEKIRDEK,
           R.cozIc ? "iç RAM'de" : "PSRAM'de",
           (unsigned)((R.cozIc ? RTC_OPUS_COZ_IC_YIGIN : RTC_OPUS_COZ_YIGIN) / 1024), RTC_OPUS_COZ_CEKIRDEK,
           (unsigned)(bos / 1024), (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
@@ -595,6 +641,8 @@ void opusDurdur() {
   if (R.cozH) xTaskNotifyGive(R.cozH);
   for (int i = 0; i < 100 && (!R.opusBitti || !R.cozBitti); i++) vTaskDelay(pdMS_TO_TICKS(10));
   if (!R.opusBitti || !R.cozBitti) logLine("[rtc] UYARI: Opus görevleri 1 sn'de durmadı; bırakıldı");
+  else if (R.yiginBos) logLine("[rtc] Opus kodlama (%d kb/sn, karmaşıklık %d): yığında en az %u B boş kaldı", R.etkinBit / 1000,
+                               R.etkinKar, (unsigned)R.yiginBos);
   R.opusH = nullptr;
   R.cozH = nullptr;
 }
@@ -937,6 +985,11 @@ bool TasimaRtc::olayGonder(size_t uzunluk) {
   f.data = (uint8_t *)tx;
   f.size = (int)uzunluk;
   bool ok = esp_peer_send_data(R.peer, &f) == ESP_PEER_ERR_NONE;
+  if (ok) {
+    portENTER_CRITICAL(&mux);
+    R.o.olayGidenBayt += (uint32_t)uzunluk;
+    portEXIT_CRITICAL(&mux);
+  }
   if (!ok) {
     portENTER_CRITICAL(&mux);
     R.o.kanalHata++;
@@ -1061,7 +1114,23 @@ size_t TasimaRtc::gelenUzunluk() const { return R.gelenN; }
 size_t TasimaRtc::gelenKap() const { return RB_OLAY / 2; }
 void TasimaRtc::birak() { tutulaniBirak(); }
 
-TasimaSayac TasimaRtc::sayac() const { return R.sayac; }
+TasimaSayac TasimaRtc::sayac() const {
+  TasimaSayac s = R.sayac;
+  portENTER_CRITICAL(&mux);
+  s.agGiden = R.o.gidenBayt + R.o.olayGidenBayt;
+  s.agGelen = R.o.gelenBayt + R.o.olayBayt;
+  s.kodUs = R.o.kodUs;
+  s.kodMs = R.o.kodN * 20;
+  portEXIT_CRITICAL(&mux);
+  return s;
+}
+
+void rtcOpusAyarla(int bitHizi, int karmasiklik) {
+  if (bitHizi >= 6000 && bitHizi <= 64000) istenenBit = bitHizi;
+  if (karmasiklik >= 0 && karmasiklik <= 10) istenenKar = karmasiklik;
+}
+int rtcOpusBit() { return istenenBit; }
+int rtcOpusKar() { return istenenKar; }
 const char *TasimaRtc::kapanisSebebi() const { return R.sebep; }
 const char *TasimaRtc::hata() const { return R.hata; }
 int TasimaRtc::httpDurum() const { return R.http; }

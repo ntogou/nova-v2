@@ -59,6 +59,13 @@ struct NetPanelHooks {
   // ornekIndi: indirme bitti (tampon bir sonraki oturumda bırakılabilir).
   uint32_t (*ornekAl)(const int16_t **veri, char *ad, size_t cap) = nullptr;
   void (*ornekIndi)() = nullptr;
+  // EES475 test kipi (2.9.34): /ees475/yukle (POST, çok parçalı; her dosya bir WAV cümle) ve /ees475/kayit.txt
+  bool (*eesYukleBasla)(const char *ad, char *hata, size_t cap) = nullptr;
+  bool (*eesYukleYaz)(const uint8_t *b, size_t n, char *hata, size_t cap) = nullptr;
+  bool (*eesYukleBitir)(char *msg, size_t cap) = nullptr;
+  size_t (*eesKayitBoy)() = nullptr;
+  size_t (*eesKayitOku)(size_t ofs, char *out, size_t n) = nullptr;
+  size_t (*eesDurum)(char *out, size_t cap) = nullptr;     // /ees475/durum: yalnızca test kipinin durumu (küçük; ölçümü az etkiler)
 };
 void netSetPanel(const NetPanelHooks &h); // netStart'tan önce; verilmezse sayfa "bakım kipi" gösterir
 

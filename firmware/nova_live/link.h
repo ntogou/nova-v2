@@ -60,7 +60,22 @@ struct LinkHooks {
   // Arka modelin talimatı (tarih/saat ve araç kuralları eklenmiş); her oturum açılışında çağrılır.
   // nullptr: config.h'deki GPTLIVE_BACKEND_NOTE.
   void (*backendText)(char *buf, size_t cap) = nullptr;
+  // ---- EES475 test kipi (2.9.34; ees475.h). nullptr: yok.
+  // testKipi() true iken açılan oturum: önceki konuşma, arka model, araçlar, kötü ağ kipi, gecikmeyle yenileme, kısa
+  // kapanış / uyku sayacı ve sesle kapatma yok (oturumu test kapatır). Talimat yine systemText'ten gelir.
+  bool (*testKipi)() = nullptr;
+  // Modele gidecek her mikrofon çerçevesinde (mikrofon açıkken) çağrılır. Dönüş: TS_YOK normal mikrofon,
+  // TS_SES frame test sesiyle dolduruldu (kazanç uygulanmaz), TS_SESSIZ sessizlik gider (mikrofon hiç gitmez).
+  // baslayabilir: dinliyor (Nova konuşmuyor, cevap beklenmiyor): yeni cümle bu anda başlayabilir.
+  int (*testSes)(int16_t *frame, size_t n, bool baslayabilir) = nullptr;
+  // Ölçüm olayları (TO_*). deger: TO_CEVAP_BITTI'de takılma sayısı, öbürlerinde 0. yazi: TO_YAZI'da kullanıcının
+  // sözünün dökümü (parça), öbürlerinde nullptr.
+  void (*testOlay)(int olay, uint32_t deger, const char *yazi) = nullptr;
+  // Mikro saniye saati (kodlama süresi ölçümü; kartta esp_timer_get_time). nullptr: ölçülmez.
+  uint64_t (*usNow)() = nullptr;
 };
+enum { TS_YOK = 0, TS_SES = 1, TS_SESSIZ = 2 };
+enum { TO_HAZIR = 1, TO_KAPANDI, TO_ILK_SES, TO_HOPARLOR, TO_CEVAP_BITTI, TO_YAZI };
 
 bool linkBegin(WsTransport *t, const LinkHooks &hooks);
 void linkLoop();                  // ağ görevinden sürekli çağrılır
@@ -71,6 +86,8 @@ Tasima *linkTasimaKullan(Tasima *t);
 // Başka görevden güvenli taşıma seçimi: bir sonraki uykuda (LINK_IDLE) uygulanır; nullptr = WebSocket (2.9.26).
 void linkTasimaIste(Tasima *t);
 const char *linkTasimaAdi();
+// 2.9.34 (EES475): etkin taşımanın uygulama katmanı sayaçları (tasima.h TasimaSayac). Ağ görevinden çağrılmalı.
+void linkSayaclar(uint32_t *giden, uint32_t *gelen, uint64_t *kodUs, uint32_t *kodMs);
 
 // Aşağıdakiler başka görevden çağrılabilir
 void linkSetNetUp(bool up);

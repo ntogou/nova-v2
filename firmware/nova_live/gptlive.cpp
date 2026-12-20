@@ -1,6 +1,7 @@
 #include "gptlive.h"
 #include "b64.h"
 #include "resample.h"
+#include "g711.h"
 #include "psbuf.h"
 #include "psjson.h"
 #include "config.h"
@@ -122,9 +123,30 @@ bool typeStarts(const char *ty, size_t tyLen, const char *prefix) {
 
 // Bu bağlantının ses biçimi (2.9.8): normalde GPTLIVE_AUDIO_RATE; kötü ağ kipinde 16 kHz (ağda 2/3'ü kadar veri).
 // Biçim oturum açılırken bildirilir, oturum içinde değişmez: değiştirmek yeniden bağlanmayı gerektirir.
+// 2.9.34 (EES475): biçim seçilebilir: BICIM_PCM24 (audio/pcm 24000; kötü ağ kipinde 16000), BICIM_PCM16
+// (audio/pcm 16000), BICIM_G711 (audio/pcmu, 8000 Hz, iki yönde). Seçim sonraki bağlantının reset()'inde geçerli.
+int bicim = GPTLIVE_AUDIO_RATE == 16000 ? BICIM_PCM16 : BICIM_PCM24;
+int istenenBicim = bicim;
+bool dusukHiz = false;                // kötü ağ kipi (yalnızca BICIM_PCM24'te anlamlı)
+int hizHesapla() {
+  if (bicim == BICIM_G711) return 8000;
+  if (bicim == BICIM_PCM16) return 16000;
+  return dusukHiz ? 16000 : GPTLIVE_AUDIO_RATE;
+}
 int sesHizi = GPTLIVE_AUDIO_RATE;
-void setLowRate(bool on) { sesHizi = on ? 16000 : GPTLIVE_AUDIO_RATE; }
-bool lowRate() { return sesHizi == 16000 && GPTLIVE_AUDIO_RATE != 16000; }
+void setLowRate(bool on) { dusukHiz = on; sesHizi = hizHesapla(); }
+bool lowRate() { return dusukHiz && bicim == BICIM_PCM24 && GPTLIVE_AUDIO_RATE != 16000; }
+// Gelen mesajın en çok kaç bayt PCM'e (24 kHz) açılacağı, protoMaxAudioBytes'in iki katı cinsinden (geri basınç için)
+int rxKat2() { return sesHizi == 8000 ? 12 : (sesHizi == 16000 ? 3 : 2); }
+
+// G.711 yolu (2.9.34): giden 16 -> 8 kHz + µ-law, gelen µ-law -> 8 kHz -> 24 kHz
+Decimator16to8 dec8;
+Upsampler8to24 up8;
+const size_t TX8_N = 2048;            // bir mikrofon parçasının en çok örneği (16 kHz)
+int16_t *tx8 = nullptr;               // 8 kHz'e indirilmiş parça (TX8_N/2), PSRAM
+uint8_t *txU = nullptr;               // µ-law baytları (TX8_N/2), PSRAM
+const size_t RX8_BLK = 512;           // bir seferde çevrilen en çok µ-law örneği (çıkışta 1536 = 64 ms)
+int16_t *rx8 = nullptr;               // çözülmüş 8 kHz (RX8_BLK), PSRAM
 
 // 16 kHz biçim: base64'ü çözer, 24 kHz'e çevirip verir. Parçalar eşit boyda verilir (100 ms'lik ses
 // 50+50 ms): link.cpp her parçanın seviyesine bakıp sessizlik mi konuşma mı diye karar veriyor, birkaç
@@ -162,8 +184,45 @@ size_t decodeAudio16(const char *d, size_t dLen, ModelSink &sink) {
   return total;
 }
 
+// G.711 (2.9.34): base64 -> µ-law -> 8 kHz -> 24 kHz. Parçalar eşit boyda verilir (decodeAudio16 gibi).
+size_t decodeAudioU(const char *d, size_t dLen, ModelSink &sink) {
+  uint8_t *buf = psLazy(audioBuf, RX_BLK * 2 + 8);           // RX_BLK*2 >= RX8_BLK
+  int16_t *o8 = psLazy(rx8, RX8_BLK);
+  int16_t *o24 = psLazy(rx24, RX_BLK * 3 / 2);               // RX_BLK*3/2 = 2304 >= RX8_BLK*3
+  if (!buf || !o8 || !o24) return 0;
+  size_t estN = dLen / 4 * 3;                                 // base64 dolgusu ('=') sayılmaz: parçalar eşit çıksın
+  if (dLen >= 1 && d[dLen - 1] == '=') estN--;
+  if (dLen >= 2 && d[dLen - 2] == '=') estN--;
+  size_t k = estN > RX8_BLK ? (estN + RX8_BLK - 1) / RX8_BLK : 1;
+  size_t blk = (estN + k - 1) / k;
+  if (blk < 1) blk = 1;
+  if (blk > RX8_BLK) blk = RX8_BLK;
+  const char *end = d + dLen;
+  B64Decoder dec;
+  size_t have = 0, total = 0;
+  for (;;) {
+    if (d < end && have < blk) {
+      size_t used = 0;
+      have += dec.feed(d, (size_t)(end - d), buf + have, blk - have, &used);
+      d += used;
+      if (used == 0) d = end;                                // çözülemeyen artık: bırak
+    }
+    bool done = d >= end;
+    if (have >= blk || (done && have)) {
+      for (size_t i = 0; i < have; i++) o8[i] = g711::coz(buf[i]);
+      size_t m = up8.process(o8, have, o24);
+      sink.onAudio((const uint8_t *)o24, m * 2);
+      total += m * 2;
+      have = 0;
+    }
+    if (done) break;
+  }
+  return total;
+}
+
 // base64 sesi JSON ağacı kurmadan, parça parça çözer.
 size_t decodeAudio(const char *d, size_t dLen, ModelSink &sink) {
+  if (sesHizi == 8000) return decodeAudioU(d, dLen, sink);
   if (sesHizi == 16000) return decodeAudio16(d, dLen, sink);
   uint8_t *buf = psLazy(audioBuf, 3072 + 8);
   if (!buf) return 0;
@@ -233,7 +292,17 @@ size_t appendEvent(char *out, size_t cap, const char *type, const char *eventId,
 
 void setFirstEventLog(bool on) { logFirstEvents = on; }
 
+void setBicim(int b) { if (b >= BICIM_PCM24 && b <= BICIM_G711) istenenBicim = b; }
+int bicimNo() { return istenenBicim; }
+int etkinBicim() { return bicim; }
+int etkinHiz() { return sesHizi; }
+const char *bicimAdi(int b) { return b == BICIM_G711 ? "g711" : (b == BICIM_PCM16 ? "pcm16" : "pcm24"); }
+
 void reset() {
+  bicim = istenenBicim;
+  sesHizi = hizHesapla();
+  dec8.reset();
+  up8.reset();
   up.reset();
   upRx.reset();
   rxHave = 0;
@@ -258,8 +327,12 @@ size_t buildSetup(char *out, size_t cap, const ModelConfig &c) {
     if (c.systemText && *c.systemText) s["instructions"] = c.systemText;
     JsonObject a = s["audio"].to<JsonObject>();
     // Giriş ve çıkış aynı biçimde, mono 16 bit. 16 kHz: ağda 24 kHz'in 2/3'ü kadar veri (2.8.8).
-    a["format"]["type"] = "audio/pcm";
-    a["format"]["rate"] = sesHizi;
+    if (sesHizi == 8000) {
+      a["format"]["type"] = "audio/pcmu";                  // G.711 µ-law; hız sabit 8000 Hz (API başvurusu)
+    } else {
+      a["format"]["type"] = "audio/pcm";
+      a["format"]["rate"] = sesHizi;
+    }
     if (c.level <= 2 && c.voice && *c.voice) a["output"]["voice"] = c.voice;
     if (c.level <= 1 && c.history && c.historyCount > skip) {
       JsonArray in = s["input"].to<JsonArray>();
@@ -310,6 +383,20 @@ size_t buildSetup(char *out, size_t cap, const ModelConfig &c) {
 size_t buildAudio(char *out, size_t cap, const int16_t *pcm16k, size_t samples) {
   static const char PRE[] = "{\"type\":\"session.input_audio.append\",\"audio\":\"";
   static const char POST[] = "\"}";
+  if (sesHizi == 8000) {                                    // G.711: 16 -> 8 kHz (süzgeçli), µ-law
+    if ((samples & 1) || samples > TX8_N || !psLazy(tx8, TX8_N / 2) || !psLazy(txU, TX8_N / 2)) return 0;
+    size_t m = dec8.process(pcm16k, samples, tx8);
+    size_t need = sizeof(PRE) - 1 + 4 * ((m + 2) / 3) + sizeof(POST) - 1;
+    if (need + 1 > cap) return 0;
+    for (size_t i = 0; i < m; i++) txU[i] = g711::kodla(tx8[i]);
+    size_t o = sizeof(PRE) - 1;
+    memcpy(out, PRE, o);
+    o += b64Encode(txU, m, out + o);
+    memcpy(out + o, POST, sizeof(POST) - 1);
+    o += sizeof(POST) - 1;
+    out[o] = 0;
+    return o;
+  }
   if (sesHizi == 16000) {                                   // mikrofon zaten 16 kHz: olduğu gibi gider
     size_t bytes = samples * 2;
     size_t need = sizeof(PRE) - 1 + 4 * ((bytes + 2) / 3) + sizeof(POST) - 1;
@@ -548,7 +635,7 @@ const Provider *provider() {
   static const Provider P = {
     "gptlive", "GPT-Live", 3, false, true, true,
     pPath, pHeaders, reset, buildSetup, buildAudio, buildText, pMicPause, buildInterrupt, handle, buildClose, buildPending,
-    buildToolResult, buildContinue, buildNote, setLowRate, lowRate,
+    buildToolResult, buildContinue, buildNote, setLowRate, lowRate, rxKat2,
   };
   return &P;
 }
