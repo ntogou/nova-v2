@@ -34,3 +34,13 @@ Thumbs.db
 
 # İstisna: masaüstü uyandırma testinin sentetik (TTS) örnekleri; kişisel kayıt değil
 !firmware/tests/nova_live_masaustu/test_ses/*.wav
+
+# Kişiye özel: kişilik metni ve notlar
+**/kisilik_ozel.h
+notlar/
+gelen/
+
+# Masaüstü test çıktıları
+firmware/tests/nova_live_masaustu/t_*
+!firmware/tests/nova_live_masaustu/test_ses/
+firmware/tests/nova_live_masaustu/.tflm_x86/

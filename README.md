@@ -111,7 +111,7 @@ There are two ways to build the same sources.
 Arduino IDE with the esp32 core 3.3.12 or newer. Board: ESP32S3 Dev Module, PSRAM: OPI PSRAM, Flash Size: 16MB, Partition Scheme: Custom, Flash Mode: QIO 80MHz. Libraries: Adafruit GFX and Adafruit ST7735 and ST7789 (ArduinoJson is already in the folder).
 
 1. Copy `secrets.example.h` to `secrets.h` and fill in your Wi-Fi, OpenAI API key and an OTA password.
-2. Give Nova a personality in `kisilik.h`. I left it empty on purpose. If you want it to know you, copy `kisisel.example.h` to `kisisel.h`.
+2. Give Nova a personality: copy `kisilik_ozel.example.h` to `kisilik_ozel.h` and write it there (`KISILIK` in `kisilik.h` is empty on purpose). If you want it to know you, copy `kisisel.example.h` to `kisisel.h`. For local weather, copy `yerel.example.h` to `yerel.h` and set your city. None of these files are committed.
 3. Flash over USB the first time. After that you can update from nova.local or the IDE's network port.
 4. Run `a` once over Serial to measure the echo delay, then `e` to turn interrupting on.
 

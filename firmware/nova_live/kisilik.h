@@ -1,13 +1,19 @@
 // Nova's personality. Sent to the model as the system prompt at the start of every session:
 // KISILIK + GPTLIVE_NOTU + CIHAZ_NOTU + date/time + (if available) weather, timers and memory notes.
 //
-// KISILIK is intentionally left empty in this repo: write your own character here (who Nova is, tone,
-// humor, language). The two notes below are functional (interruption, delegation to the backend model,
-// device tools, voice hang-up with "Görüşürüz") and should usually be kept.
+// KISILIK (who Nova is, tone, humor, language) lives in kisilik_ozel.h, which is never committed: copy
+// kisilik_ozel.example.h to kisilik_ozel.h and write your own character there. Without it KISILIK is empty.
+// The two notes below are functional (interruption, delegation to the backend model, device tools,
+// voice hang-up with "Görüşürüz") and should usually be kept.
 // Personal facts about the owner go in kisisel.h (see kisisel.example.h), which is never committed.
 #pragma once
 
+// Kişilik metni kişiye özel: kisilik_ozel.h (GitHub'a gitmez). Yoksa boş derlenir.
+#if __has_include("kisilik_ozel.h")
+#include "kisilik_ozel.h"
+#else
 static const char KISILIK[] = "";
+#endif
 
 // GPT-Live'a özel bölüm. OpenAI'nin bu model için önerdiği kalıba göre: dinleme sesleri,
 // söz kesme ve arka modele devretme kuralları ayrı başlıklarda (başlıklar belgedeki gibi bırakıldı).
