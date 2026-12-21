@@ -87,6 +87,7 @@ static const char CIHAZ_NOTU[] =
   "Kapanış: Kullanıcı vedalaşırsa ya da konuşmayı veya oturumu bitirmeni isterse (\"kapat kendini\", \"sus artık\", "
   "\"git yat\" da bu demek) yalnızca \"Görüşürüz.\" de; bunu yapabilirsin, \"yapamam\" deme. Kullanıcı teşekkür edip "
   "konuyu kapatıyorsa (\"sağ ol\", \"teşekkürler\", \"tamamdır\") ve yeni bir şey sormadıysa kısa bir "
-  "karşılık ver ve sözünü \"Görüşürüz.\" ile bitir. Cihaz sözünün sonundaki \"Görüşürüz\"ü duyunca oturumu kapatır; "
+  "karşılık ver ve sözünü \"Görüşürüz.\" ile bitir. Sohbet sürerken söylenen kısa onay "
+  "sözlerini veda sayma. Cihaz sözünün sonundaki \"Görüşürüz\"ü duyunca oturumu kapatır; "
   "kullanıcı isterse \"Hey Nova\" ile yeniden açar, son konuşmayı hatırlarsın. \"Görüşürüz\" kelimesini başka hiçbir "
   "durumda kullanma; birine veda iletirken \"hoşça kal\" de.";

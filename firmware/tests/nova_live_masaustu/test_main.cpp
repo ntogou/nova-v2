@@ -826,6 +826,44 @@ int main() {
     CHECK(logCount("Nova vedalaştı") == v0 + 1, "Nova veda satiri yok");
   }
 
+  printf("== 21b) 2.9.36: vedadan sonra yeni oturuma not gider, kullanıcı konuşunca düşer\n");
+  {
+    const std::string NOT = "\"role\":\"developer\"";
+    auto ac = [&]() { run(WAKE_HOLDOFF_MS + 300); linkWake(); CHECK(runUntil(LINK_LISTEN, 6000), "baglanmadi (%s)", linkStateName()); };
+    auto uyut = [&]() { linkSleep(); CHECK(runUntil(LINK_IDLE, 3000), "uyumadi"); };
+    // a) 21 vedayla bitti: not, geçmişin son mesajı olarak gider
+    Serial.all.clear();
+    ac();
+    size_t n = srv.lastSetup.find(NOT);
+    CHECK(n != std::string::npos && srv.lastSetup.find("yeniden çağırdı") != std::string::npos, "veda notu gitmedi");
+    CHECK(srv.lastSetup.rfind("\"role\":\"assistant\"") < n && srv.lastSetup.rfind("\"role\":\"user\"") < n, "not sonda degil");
+    CHECK(logHas("(vedayla bitmişti)"), "baglanti satirinda veda yok");
+    // b) kullanıcı hiç konuşmadan kapandı: geçmiş hâlâ vedayla bitiyor, not yine gider
+    uyut();
+    ac();
+    CHECK(srv.lastSetup.find(NOT) != std::string::npos, "konusulmayan oturumdan sonra not dustu");
+    run(1500);
+    liveTurn("Bugün ne yapsak", "Yürüyüşe çıkalım mı?");
+    run(3000);
+    // c) kullanıcı konuştu, oturum vedasız kapandı: not gitmez, geçmiş gider
+    uyut();
+    ac();
+    CHECK(srv.lastSetup.find(NOT) == std::string::npos, "vedasiz oturumdan sonra not gitti");
+    CHECK(srv.lastSetup.find("Bugün ne yapsak") != std::string::npos, "gecmis gitmedi");
+    run(1500);
+    liveTurn("Tamam görüşürüz", "Görüşürüz.");
+    CHECK(runUntil(LINK_IDLE, 5000), "veda kapatmadi (%s)", linkStateName());
+    // d) sunucu developer mesajını reddederse yalnızca not bırakılır, geçmiş kalır
+    srv.rejectIf = NOT;
+    srv.rejectWith = "{\"type\":\"error\",\"error\":{\"code\":\"invalid_value\",\"message\":\"Invalid role: developer\",\"param\":\"session.input\"}}";
+    srv.rejects = 0;
+    ac();
+    CHECK(srv.rejects == 1 && srv.lastSetup.find(NOT) == std::string::npos && srv.lastSetup.find("\"input\"") != std::string::npos,
+          "not reddinde gecmis de gitti (ret %d)", srv.rejects);
+    CHECK(!logHas("geçmişsiz deneniyor"), "gecmis birakildi");
+    uyut();
+  }
+
   printf("== 22) cevap soruyla bitmedi ve %d ms konuşulmadı: oturum kapanır\n", LINK_SHORT_CLOSE_MS);
   {
     run(WAKE_HOLDOFF_MS + 300);

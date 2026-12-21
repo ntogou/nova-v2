@@ -2,7 +2,7 @@
 // Pin haritası 10 Ekim 2026'da lehimlenen haliyle.
 #pragma once
 
-#define FW_VERSION "2.9.35"   // 2.9.35 (21 Aralık): gpt-live-1.2 (reddedilirse 1.1'e döner), Türkçe sesler yaz/orkun ve 8 yeni ses, speech_eagerness ayarı; 2.9.34 (16 Aralık): EES475 test kipi (G.711, ses biçimi seçimi, Opus ayarı, cümle deposu, ölçüm kaydı, NovaTest); 2.9.33 (4 Aralık): özel "Hey Nova" modeli (microWakeWord, yapay sesle eğitilmiş v3); 2.9.32: ekran DMA çökmesi düzeltildi; 2.9.31: uyandırma örneği kaydı
+#define FW_VERSION "2.9.36"   // 2.9.36 (21 Aralık): vedadan sonra yeniden uyanınca Nova kendiliğinden vedalaşmaz; 2.9.35 (21 Aralık): gpt-live-1.2 (reddedilirse 1.1'e döner), Türkçe sesler yaz/orkun ve 8 yeni ses, speech_eagerness ayarı; 2.9.34 (16 Aralık): EES475 test kipi (G.711, ses biçimi seçimi, Opus ayarı, cümle deposu, ölçüm kaydı, NovaTest); 2.9.33 (4 Aralık): özel "Hey Nova" modeli (microWakeWord, yapay sesle eğitilmiş v3); 2.9.32: ekran DMA çökmesi düzeltildi; 2.9.31: uyandırma örneği kaydı
 
 // ---------- Pinler ----------
 // Sağ amfi (MAX98357A)
@@ -423,6 +423,11 @@
 // "kendine iyi bak" burada yok: Nova onu birine selam iletirken de söylüyor.
 #define NOVA_FAREWELLS     "gorusuruz"
 #define NOVA_BYE_MAX_WORDS 5
+// 2.9.36: önceki oturum vedayla bittiyse yeni oturumun geçmişinin sonuna developer rolüyle eklenir. Yoksa model
+// taşınan geçmişteki "Görüşürüz"e cevap verip yeniden vedalaşıyordu.
+#define GPTLIVE_BYE_NOTE   "Önceki konuşma vedalaşılarak bitti. Kullanıcı seni şimdi yeniden çağırdı; bu yeni bir " \
+                           "konuşma. Eski vedaya cevap verme, kendiliğinden vedalaşma; yalnızca bundan sonra gelen söze " \
+                           "ya da cihaz notuna karşılık ver."
 // Veda algılandıktan sonra Nova hiç cevap vermezse bu kadar beklenip kapatılır
 #ifndef LINK_BYE_WAIT_MS
 #define LINK_BYE_WAIT_MS   4000
@@ -470,6 +475,10 @@
 // Cihaz boştayken çekilir, oturum açılınca talimata eklenir: "hava nasıl" sorusu aramasız cevaplanır.
 // Çekerken uyandırma motoru birkaç saniye kalkar (iç RAM şifreli bağlantıya kalsın).
 #define HAVA_ACIK          1
+// Yer kişiye özel: yerel.h (GitHub'a gitmez; örneği yerel.example.h). Yoksa aşağıdaki varsayılan.
+#if __has_include("yerel.h")
+#include "yerel.h"
+#endif
 #ifndef HAVA_YER
 #define HAVA_YER           "Ankara"
 #endif

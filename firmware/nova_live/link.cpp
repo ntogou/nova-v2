@@ -271,6 +271,9 @@ struct Link : ModelSink {
   char byeTail[112] = "";
   uint32_t byeFedAt = 0, byeAt = 0;
   bool byePending = false;
+  // 2.9.36: son oturum vedayla kapandı ve kullanıcı o zamandan beri konuşmadı: yeni oturuma GPTLIVE_BYE_NOTE gider
+  bool vedaliBitti = false;
+  bool vedaNotuOff = false, usedVedaNotu = false;   // sunucu notu reddederse geçmiş notsuz gönderilir
   // "Bekle" (2.9.4): bu ana kadar kısa kapanış ve uyku sayacı işlemez (0: kapalı)
   uint32_t holdUntil = 0;
   bool closing = false;                // kapanış onayı bekleniyor: gelen ses ve yazı yok sayılır
@@ -482,6 +485,7 @@ struct Link : ModelSink {
   void byeClose() {
     tagLine("vedalaşıldı, oturum kapatıldı. %s", wakeHint());
     toIdle();
+    vedaliBitti = true;                   // toIdle bekleyen satırları geçmişe yazdıktan sonra
   }
   const char *wakeHint() const {
     return wakeEnabled && h.wakeArm ? "Uyandırmak için \"Hey Nova\" de ya da BOOT'a bas." : "Uyandırmak için BOOT'a bas.";
@@ -529,6 +533,7 @@ struct Link : ModelSink {
   // ---------------------------------------------------------------- konuşma geçmişi (GPT-Live)
   void histAdd(bool user, const char *text) {
     if (!hist || !P->fullDuplex || !*text) return;
+    if (user) vedaliBitti = false;
     uint32_t n = now();
     const size_t cap = sizeof(hist[0].text);
     size_t add = strlen(text);
@@ -1319,8 +1324,13 @@ struct Link : ModelSink {
       handle[0] = 0;
       tagLine("devam anahtarı bırakıldı, yeni oturum açılıyor");
     } else if (usedHistory && !voiceReason && !containsNoCase(reason, "delegation") && !containsNoCase(reason, "tool")) {
-      historyOff = true;
-      tagLine("konuşma geçmişi bırakıldı, geçmişsiz deneniyor");
+      if (usedVedaNotu) {                 // 2.9.36: önce yalnızca veda notunu bırak, geçmiş kalsın
+        vedaNotuOff = true;
+        tagLine("veda notu bırakıldı, geçmiş notsuz deneniyor");
+      } else {
+        historyOff = true;
+        tagLine("konuşma geçmişi bırakıldı, geçmişsiz deneniyor");
+      }
     } else if (voiceReason) {
       voiceOff = true;
       tagLine("\"%s\" sesi kabul edilmedi, varsayılan sesle deneniyor", endpoint().voice);
@@ -1357,8 +1367,10 @@ struct Link : ModelSink {
       static ChatLine histLines[GPTLIVE_HISTORY_LINES];
       usedHistoryN = P->fullDuplex && level <= 1 && !historyOff && !testNow() ? histCollect(histLines) : 0;
       usedHistory = usedHistoryN > 0;
-      char histNote[48] = "";
-      if (usedHistory) snprintf(histNote, sizeof(histNote), ", önceki konuşmadan %d satırla", usedHistoryN);
+      usedVedaNotu = usedHistory && vedaliBitti && !vedaNotuOff;
+      char histNote[80] = "";
+      if (usedHistory) snprintf(histNote, sizeof(histNote), ", önceki konuşmadan %d satırla%s", usedHistoryN,
+                                usedVedaNotu ? " (vedayla bitmişti)" : "");
       char egNote[32] = "";
       if (eagerName()[0]) snprintf(egNote, sizeof(egNote), ", atılganlık %s", eagerName());
       tagLine("bağlanıyor: model %s, ses %s, ayar basamağı %d%s%s%s", ep.model, voiceOff ? "(varsayılan)" : ep.voice, level,
@@ -1411,6 +1423,7 @@ struct Link : ModelSink {
       c.backendEffort = GPTLIVE_BACKEND_EFFORT;
       c.history = histLines;
       c.historyCount = usedHistoryN;
+      c.historyNote = usedVedaNotu ? GPTLIVE_BYE_NOTE : "";
       c.level = level;
       size_t len = P->buildSetup(tas->txTampon(), tas->txKap(), c);
       if (!len || !tas->olayGonder(len)) {
