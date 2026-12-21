@@ -346,6 +346,14 @@ size_t buildSetup(char *out, size_t cap, const ModelConfig &c) {
         cp["type"] = c.history[i].user ? "input_text" : "output_text";
         cp["text"] = c.history[i].text;
       }
+      if (c.historyNote && *c.historyNote) {               // 2.9.36
+        JsonObject it = in.add<JsonObject>();
+        it["type"] = "message";
+        it["role"] = "developer";
+        JsonObject cp = it["content"].to<JsonArray>().add<JsonObject>();
+        cp["type"] = "input_text";
+        cp["text"] = c.historyNote;
+      }
     }
     if (c.level <= 2 && c.backendModel && *c.backendModel) {
       JsonObject dg = s["delegation"].to<JsonObject>();

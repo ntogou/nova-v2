@@ -37,6 +37,7 @@ struct ModelConfig {
   const char *backendEffort = ""; // arka modelin düşünme payı ("low" gibi); boşsa gönderilmez
   const ChatLine *history = nullptr;   // önceki oturumun son satırları, eskiden yeniye
   int historyCount = 0;
+  const char *historyNote = "";   // 2.9.36: geçmişin sonuna developer rolüyle eklenen not (geçmiş yoksa gitmez)
   // Arka modele verilen cihaz araçları: Responses "function" araçlarının JSON dizisi (boşsa yok).
   // Arka model bir aracı çağırınca onToolCall gelir; sonuç buildToolResult + buildContinue ile döner.
   const char *toolsJson = "";
