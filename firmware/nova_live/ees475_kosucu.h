@@ -12,8 +12,9 @@
 //   {"yol":"ws_pcm_24k","kosul":"ref","cumle":"s01","konusan":"kisi","kbps":384,"ilk_ses_ms":420,"takilma":0,
 //    "giden_kbs":63.1,"gelen_kbs":62.8,"kodlama_ms":0.05,"ram_kb":168,"transkript":"..."}
 //   (ilk_ses_ms, ilk_paket_ms, kodlama_ms bilinmiyorsa null.)
-//   ilk_ses_ms   cümlenin (dosyanın) son örneğinin gönderildiği andan Nova'nın cevabının hoparlörde başladığı ana.
-//                Dosyanın sonunda 0,5 sn sessizlik var (README): sözün bitiminden ölçmek için 500 çıkarılır.
+//   ilk_ses_ms   sözün bittiği andan (2.9.36-ees3: cümlenin başladığı an + dosya süresi - sondaki 500 ms sessizlik)
+//                Nova'nın cevabının hoparlörde başladığı ana. Saatle hesaplanır: ağ gönderimi takılınca başlangıç
+//                kaymaz, bekleme gecikmeye girer. (ees2'ye kadar son örneğin GÖNDERİLDİĞİ andan ölçülüyordu.)
 //   ilk_paket_ms aynı başlangıçtan cevabın ilk sesli parçasının karta ulaştığı ana (ön tampon hariç).
 //   takilma      cevap sürerken hoparlörün boş kaldığı an sayısı ("[nova] cevap bitti ... N duraklama").
 //   giden_kbs / gelen_kbs  cümlenin başından cevabın sonuna uygulama katmanındaki ortalama (KB = 1024 B / sn).
@@ -21,6 +22,7 @@
 //                WebRTC: Opus).
 //   ram_kb       bu cümle boyunca en az boş iç RAM (KB).
 //   transkript   modelin bu cümle için session.input_transcript.delta parçalarının birleşimi.
+//   kayip_ses_ms mikrofon kuyruğu dolduğu için atılan ses kadar atlanan cümle parçası (gerçek kullanımdaki gibi)
 //   hata         (varsa) "cevap_yok", "baglanti_koptu", "erken_cevap" (model cümle bitmeden konuştu).
 #pragma once
 #include <stdint.h>
@@ -49,6 +51,7 @@ inline int yolBul(const char *s) {
 
 static const int CUMLE_MAX = 20;
 static const int ORNEK = 1280;                 // mikrofon parçası (80 ms, 16 kHz)
+static const uint32_t SON_SESSIZ_MS = 500;     // kayıtların sonundaki sessizlik (paketin README'si)
 
 // Ölçüm sayaçları (taşımanın; uygulama katmanı)
 struct Sayac {
@@ -69,6 +72,7 @@ struct Ortam {
   bool (*bosta)() = nullptr;                               // link uykuda
   Sayac (*sayac)() = nullptr;
   uint32_t (*ramKb)() = nullptr;
+  uint32_t (*mikDusen)() = nullptr;                        // kuyruk dolunca atılan mikrofon parçaları (toplam)
   int (*opusBit)() = nullptr;                              // b/sn
   int (*opusKar)() = nullptr;
   void (*satir)(const char *json) = nullptr;               // kayıt satırı
@@ -130,8 +134,10 @@ class Kosucu {
   void adim() {
     uint32_t n = O.ms();
     if (istDurdur) {
+      const bool bekleyen = istBaslat;
       istDurdur = false;
       istBaslat = false;
+      if (kip == K_KAPALI && bekleyen && O.bitti) O.bitti();   // başlamadan durduruldu: çağıran ayarlarını geri alsın (2.9.40)
       if (kip != K_KAPALI) {
         if (kip == K_CALIYOR || kip == K_CEVAP || kip == K_SONRA) bilgiYaz("durduruldu (%s, s%02d yarım kaldı, kaydı yazılmadı)", yolKodu(yolSu), cumleI + 1);
         else bilgiYaz("durduruldu");
@@ -184,8 +190,8 @@ class Kosucu {
         return;
       case K_CEVAP:
         if (O.bosta()) { cumleHata(n, "baglanti_koptu"); return; }
-        if (!tIlkPaket && gecti(n, tSon) > CEVAP_YOK_MS) { cumleBitir(n, "cevap_yok"); return; }
-        if (tIlkPaket && gecti(n, tSon) > CEVAP_EN_COK_MS) { cumleBitir(n, "cevap_bitmedi"); return; }
+        if (!tIlkPaket && gecti(n, kipAt) > CEVAP_YOK_MS) { cumleBitir(n, "cevap_yok"); return; }
+        if (tIlkPaket && gecti(n, kipAt) > CEVAP_EN_COK_MS) { cumleBitir(n, "cevap_bitmedi"); return; }
         return;
       case K_SONRA:
         if (O.bosta()) { cumleBitir(n, nullptr); return; }
@@ -204,7 +210,12 @@ class Kosucu {
   int ses(int16_t *frame, size_t n, bool baslayabilir) {
     if (kip == K_KAPALI) return 0;                 // TS_YOK
     uint32_t t = O.ms();
-    if (kip == K_ARA && baslayabilir && !gecti0(t, araSonu)) {
+    // Cümle yalnızca mikrofon parçaları gerçek hızda (80 ms) gelirken başlar (ees4). Gönderim takılınca kuyrukta
+    // biriken parçalar art arda okunur; o sırada başlayan cümle saatten önde gider ve gecikme kısa/eksi çıkardı.
+    uint32_t ara = t - sesSon;
+    sesSon = t;
+    duzenli = ara >= 50 && ara <= 130 ? (duzenli < 100 ? duzenli + 1 : 100) : 0;
+    if (kip == K_ARA && baslayabilir && duzenli >= 3 && !gecti0(t, araSonu)) {
       if (cumleI >= A.ilkCumle + A.cumleN || cumleI >= CUMLE_MAX) { yolBitti(t); return 2; }
       uint32_t boy = O.cumleOrnek(cumleI);
       if (!boy) {
@@ -215,6 +226,16 @@ class Kosucu {
       cumleBasla(t, boy);
     }
     if (kip != K_CALIYOR) return 2;                // TS_SESSIZ
+    if (O.mikDusen) {                              // gönderim beklerken atılan ses: cümlenin o kısmı da gitmez
+      uint32_t d = O.mikDusen(), f = d - dusenSon;
+      dusenSon = d;
+      if (f) {
+        uint32_t atla = f * ORNEK;
+        if (atla > boyOrnek - ofs) atla = boyOrnek - ofs;
+        ofs += atla;
+        kayip += atla / 16;
+      }
+    }
     size_t k = n;
     if (ofs + k > boyOrnek) k = boyOrnek - ofs;
     if (!O.cumleOku(cumleI, ofs, frame, k)) {
@@ -224,8 +245,7 @@ class Kosucu {
     if (k < n) memset(frame + k, 0, (n - k) * 2);
     ofs += (uint32_t)k;
     if (ofs >= boyOrnek || k == 0) {
-      tSon = O.ms();
-      kipGec(K_CEVAP, tSon);
+      kipGec(K_CEVAP, O.ms());
     }
     return 1;                                      // TS_SES
   }
@@ -248,7 +268,12 @@ class Kosucu {
         if (kip == K_ARA) kipGec(K_BAGLANIYOR, n);  // link yeniden bağlanıyor (ya da uyudu: adim() anlar)
         break;
       case 3:                                      // TO_ILK_SES
-        if (kip == K_CALIYOR) { erken = true; if (!tIlkPaket) tIlkPaket = n; }
+        if (kip == K_CALIYOR) {
+          if (!tIlkPaket) tIlkPaket = n;
+          // Söz bittiyse geçerli cevaptır: dosyanın sonundaki sessizlik gönderilmeden kalır
+          if (!gecti0(n, tSozSonu)) kipGec(K_CEVAP, n);
+          else erken = true;
+        }
         else if (kip == K_CEVAP) { if (!tIlkPaket) tIlkPaket = n; }
         else if (kip == K_SONRA) kipGec(K_CEVAP, n);   // cevap sürüyormuş (cümle arası duraklama)
         break;
@@ -259,6 +284,10 @@ class Kosucu {
         if (kip == K_CEVAP || kip == K_CALIYOR) {
           takilma += deger;
           if (kip == K_CEVAP && tIlkPaket) { tBitti = n; kipGec(K_SONRA, n); }
+          else if (kip == K_CALIYOR) {             // erken cevap bitti; cümlenin kalanı şimdi gider, ikinci cevap beklenir
+            tIlkPaket = tHoparlor = 0;
+            if (O.mikDusen) dusenSon = O.mikDusen();
+          }
         }
         break;
       case 6:                                      // TO_YAZI
@@ -277,7 +306,7 @@ class Kosucu {
   bool uykuIstendi = false, yolBasladi = false;
   uint32_t araSonu = 0;
   // cümle
-  uint32_t boyOrnek = 0, ofs = 0, tBas = 0, tSon = 0, tIlkPaket = 0, tHoparlor = 0, tBitti = 0, takilma = 0, ramMin = 0;
+  uint32_t boyOrnek = 0, ofs = 0, tBas = 0, tSozSonu = 0, dusenSon = 0, kayip = 0, sesSon = 0, duzenli = 0, tIlkPaket = 0, tHoparlor = 0, tBitti = 0, takilma = 0, ramMin = 0;
   bool erken = false;
   Sayac s0;
   static const size_t TR_CAP = 480, JSON_CAP = 1536, TRJ_CAP = 1024, HATA_CAP = 200;
@@ -350,7 +379,12 @@ class Kosucu {
     boyOrnek = boy;
     ofs = 0;
     tBas = n;
-    tSon = tIlkPaket = tHoparlor = tBitti = takilma = 0;
+    uint32_t parca = (boy + ORNEK - 1) / ORNEK;    // son parça tBas + (parca-1)*80 ms'de verilir
+    uint32_t dosya = parca ? (parca - 1) * (ORNEK / 16) : 0;
+    tSozSonu = n + (dosya > SON_SESSIZ_MS ? dosya - SON_SESSIZ_MS : 0);
+    dusenSon = O.mikDusen ? O.mikDusen() : 0;
+    kayip = 0;
+    tIlkPaket = tHoparlor = tBitti = takilma = 0;
     erken = false;
     transkript[0] = 0;
     trN = 0;
@@ -394,11 +428,11 @@ class Kosucu {
     uint64_t du = s1.kodUs >= s0.kodUs ? s1.kodUs - s0.kodUs : s1.kodUs;
     uint32_t dm = s1.kodMs >= s0.kodMs ? s1.kodMs - s0.kodMs : s1.kodMs;
     float kod = dm ? (float)du / dm * 20.0f / 1000.0f : -1.0f;      // 20 ms'lik ses başına ms
-    if (erken && !hata) hata = "erken_cevap";
+    if (erken && (!hata || strcmp(hata, "baglanti_koptu"))) hata = "erken_cevap";
     long ilk = -1, ilkPaket = -1;
-    if (tSon && !erken) {
-      if (tIlkPaket) ilkPaket = (long)(tIlkPaket - tSon);
-      if (tHoparlor) ilk = (long)(tHoparlor - tSon);
+    if (!erken) {
+      if (tIlkPaket) ilkPaket = (long)(int32_t)(tIlkPaket - tSozSonu);
+      if (tHoparlor) ilk = (long)(int32_t)(tHoparlor - tSozSonu);
       else if (tIlkPaket) ilk = ilkPaket;
     }
     int kbps = yolSu == Y_PCM24 ? 384 : yolSu == Y_PCM16 ? 256 : yolSu == Y_G711 ? 64 : (O.opusBit ? O.opusBit() / 1000 : 0);
@@ -419,14 +453,13 @@ class Kosucu {
     snprintf(b, JSON_CAP,
              "{\"yol\":\"%s\",\"kosul\":\"%s\",\"cumle\":\"s%02d\",\"konusan\":\"%s\",\"kbps\":%d%s,\"ilk_ses_ms\":%s,"
              "\"ilk_paket_ms\":%s,\"takilma\":%u,\"giden_kbs\":%.2f,\"gelen_kbs\":%.2f,\"kodlama_ms\":%s,\"ram_kb\":%u,"
-             "\"sure_ms\":%u%s,\"transkript\":\"%s\"}",
+             "\"sure_ms\":%u,\"kayip_ses_ms\":%u%s,\"transkript\":\"%s\"}",
              yolKodu(yolSu), kosul, cumleI + 1, O.cumleKonusan ? O.cumleKonusan(cumleI) : "kisi", kbps, kar, ilkS, paketS,
-             (unsigned)takilma, dg / 1024.0f / sn, dl / 1024.0f / sn, kodS, (unsigned)(ramMin > 1 ? ramMin : 0), (unsigned)sure, ha, tr);
+             (unsigned)takilma, dg / 1024.0f / sn, dl / 1024.0f / sn, kodS, (unsigned)(ramMin > 1 ? ramMin : 0), (unsigned)sure, (unsigned)kayip, ha, tr);
     if (O.satir) O.satir(b);
     biten++;
     cumleI++;
     araSonu = n + ARA_MS;
-    tSon = 0;
     kipGec(K_ARA, n);
     if (hata && !strcmp(hata, "baglanti_koptu")) kipGec(K_BAGLANIYOR, n);   // link yeniden bağlanıyor
   }

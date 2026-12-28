@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Kullanıcının Nova'dan indirdiği 60 sn'lik örnek kayıtlarını hazırlar.
-  nova_heynova_*.wav -> her "Hey Nova" ayrı dosya (enerjiye göre; önüne/arkasına 0,25 sn), veri/gercek_poz/
+  nova_heynova_*.wav -> her "Hey Nova" ayrı dosya (enerjiye göre; önüne 0,25, arkasına 0,1 sn), veri/gercek_poz/
   nova_sozsuz_*.wav  -> 10 sn'lik parçalar, veri/gercek_arka/ (arka plan ve negatif)
 Ayrıca her kaydın söz zamanlarını yazar (cihaz kaydındaki "örnek kaydında X sn: duydu" satırlarıyla eşlemek için).
 Kullanım: bolutle.py <kayıt klasörü> [--test <dosya adı parçası>...]  (test: eğitime girmez, veri/gercek_test/)"""
@@ -35,7 +35,7 @@ def main():
         seg, taban = sozler(x)
         hedef = K / ('gercek_test' if any(t in f.name for t in test) else 'gercek_poz')
         for k, (a, b) in enumerate(seg):
-            a2, b2 = max(0, a - HZ // 4), min(len(x), b + HZ // 4)
+            a2, b2 = max(0, a - HZ // 4), min(len(x), b + HZ // 10)
             sf.write(hedef / f'{f.stem}_{k:02d}.wav', x[a2:b2], HZ, subtype='PCM_16')
         print(f'{f.name}: {len(seg)} söz, taban {taban:.0f} dB, tepe {np.abs(x).max()} -> {hedef.name}; zamanlar',
               ' '.join(f'{(a + b) / 2 / HZ:.1f}' for a, b in seg))

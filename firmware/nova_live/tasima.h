@@ -75,6 +75,10 @@ class Tasima {
   virtual bool sessizlikSeyrelt() const { return true; }
   // Sağlayıcı için varsayılan başlangıç ön tamponu (ms; 0 = GPTLIVE_PREBUF_MS kullan).
   virtual int onTamponMs() const { return 0; }
+  // Ön kayıt (2.9.37) hangi arayla gönderilsin: 80 ms'lik çerçeve başına ms. WebSocket'te gerçek zamanın 4 katı.
+  // WebRTC'de gerçek zaman (Opus kodlaması çekirdeğin yarısını zaten alıyor, RTP saati gerçek zamanlı);
+  // birikme, arada kalan uzun sessizlikler atlanarak erir.
+  virtual int onKayitAralikMs() const { return 20; }
 };
 
 // WebSocket uygulaması: WsClient'ı sarar. Ses, sağlayıcının JSON ses mesajıyla gider (base64);
@@ -144,6 +148,11 @@ class TasimaWs : public Tasima {
   uint16_t kapanisKodu() const override { return ws_.closeCode(); }
   const char *kapanisSebebi() const override { return ws_.closeReason(); }
   const char *hata() const override { return ws_.error(); }
+  // 2.9.39: kapanış çerçevesi gelmeden kopan ya da sunucunun geçici koduyla kapanan bağlantı ayar reddi değildir
+  bool baglantiHatasi() const override {
+    uint16_t k = ws_.closeCode();
+    return (k == 0 && !ws_.closeReason()[0]) || k == 1001 || k == 1006 || (k >= 1011 && k <= 1013);
+  }
   int httpDurum() const override { return ws_.httpStatus(); }
   const char *httpGovde() const override { return ws_.httpBody(); }
 

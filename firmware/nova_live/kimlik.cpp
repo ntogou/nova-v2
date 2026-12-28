@@ -39,6 +39,19 @@ void kimlikYukle() {
   nvs_close(h);
 }
 
+bool kimlikAnahtarYaz(const char *a) {
+  size_t n = a ? strlen(a) : 0;
+  if (n < 20 || n > 220 || strncmp(a, "sk-", 3)) return false;       // bağlantı başlığı 320 bayt
+  for (size_t i = 0; i < n; i++)
+    if (!((a[i] >= '0' && a[i] <= '9') || (a[i] >= 'A' && a[i] <= 'Z') || (a[i] >= 'a' && a[i] <= 'z') || a[i] == '-' || a[i] == '_'))
+      return false;
+  nvs_handle_t h;
+  if (nvs_open("deneme", NVS_READWRITE, &h) != ESP_OK) return false;
+  bool ok = nvs_set_str(h, "key", a) == ESP_OK && nvs_commit(h) == ESP_OK;
+  nvs_close(h);
+  return ok;
+}
+
 const char *kimlikSsid() { kimlikYukle(); return ya(ssid); }
 const char *kimlikPass() { kimlikYukle(); return ya(pass); }
 const char *kimlikKey() { kimlikYukle(); return ya(key); }

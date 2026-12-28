@@ -6,6 +6,7 @@
 #include "ui.h"
 #include "audio.h"
 #include "ekran.h"
+#include "pencere.h"
 #include "link.h"
 #include "netlog.h"
 #include "hafiza.h"
@@ -26,13 +27,14 @@
 #define SCR_W ekran::GEN
 #define SCR_H ekran::YUK
 #define MSJ_N 8               // konuşma ekranında tutulan söz sayısı (2.9.15)
-#define MSJ_MAX 320           // bir sözün en çok uzunluğu (bayt, UTF-8; dolunca baştan kırpılır)
-#define KUL_EK_MS 2500        // kullanıcının sözüne bu süre içinde gelen parça aynı söze eklenir
+#define MSJ_MAX 1000          // bir sözün en çok uzunluğu (bayt, UTF-8; dolunca baştan kırpılır)
+#define KUL_EK_MS 2500        // Nova söze başladıktan sonra bu süre içinde gelen parça kullanıcının önceki sözüne eklenir
+#define KUL_AYNI_MS 8000      // araya Nova'nın sözü girmediyse: duraklayıp devam edilen söz tek söz sayılır (2.9.37)
+#define NOVA_EK_MS 2500       // Nova konuşurken araya giren sözden ("hı hı") sonra Nova'nın sözü kaldığı yerden sürer
 #define NOT_MAX 120           // kısa not ("Mikrofon tamam.")
 #define NOT_MS 8000           // not uykuda ve dinlerken bu kadar görünür
 #define ETKINLIK_MS 3000      // araç etiketi bu kadar görünür
 #define UYKU_FPS 5
-#define BOSLUK 12             // satırdaki iki değişik parça arası bundan kısaysa tek parça yollanır
 
 // Adafruit sürücüsü yalnızca açılışta (panelin kurulum komutları, döndürme). Kayma (_xstart/_ystart) DMA yolunda
 // pencere adreslerine eklenir; o alanlar korumalı olduğu için alt sınıf.
@@ -61,7 +63,8 @@ static volatile uint32_t arkaBas = 0;
 struct UiMesaj { uint8_t kim; char s[MSJ_MAX + 1]; };
 static UiMesaj *msj = nullptr;         // MSJ_N
 static int msjBas = 0, msjAdet = 0;    // halkanın en eskisi ve doluluğu
-static uint32_t sonKulMs = 0;          // kullanıcının son parçasının geldiği an
+static uint32_t sonKulMs = 0, sonNovaMs = 0;   // kullanıcının ve Nova'nın son parçasının geldiği an
+static bool sonYaziNova = false;       // son gelen parça Nova'nın
 static UiMesaj *aMsj = nullptr;        // ekran görevinin kopyası (MSJ_N)
 static char notBuf[NOT_MAX] = "";
 static uint32_t notAt = 0;
@@ -77,12 +80,15 @@ static volatile bool batLow = false;
 // kayıt için ölçümler (üstel ortalama)
 static volatile float olcCiz = 0, olcGonder = 0, olcPiksel = 0, olcFps = 0;
 // 2.9.29: çizimin bölümleri (üstel ortalama), pencere sayısı, son kayıt satırından beri en kötüler
-static volatile float olcZemin = 0, olcSekil = 0, olcYazi = 0, olcPencere = 0, olcSerit = 0;
+static volatile float olcZemin = 0, olcSekil = 0, olcYazi = 0, olcPencere = 0;
 static volatile uint32_t donemAra = 0, donemCiz = 0, donemGonder = 0, donemTakilma = 0;   // ms, ms, ms, adet
-#define TAKILMA_LOG_MS 300    // bundan uzun kare arası kayda hemen yazılır (en çok 2 sn'de bir)
+#define TAKILMA_LOG_MS (linkVerbose() ? 300u : 800u)    // bundan uzun kare arası kayda hemen yazılır (en çok 2 sn'de bir)
 
 // ---------- dışarıya açık ----------
 static volatile bool ledOverride = false;
+static volatile uint32_t renkSen = ekran::RENK_SEN, renkNova = ekran::RENK_NOVA;
+void uiSetRenk(uint32_t sen, uint32_t nova) { renkSen = sen & 0xFFFFFF; renkNova = nova & 0xFFFFFF; }
+void uiRenk(uint32_t *sen, uint32_t *nova) { *sen = renkSen; *nova = renkNova; }
 static float ledR = 0, ledG = 0, ledB = 0;
 static int lastLedR = -1, lastLedG = -1, lastLedB = -1;
 void uiSetState(UiState s) { state = s; }
@@ -140,7 +146,6 @@ void uiSetBrightness(int percent) {
   brightness = constrain(percent, 0, 100);
   applyBacklight(brightness);
 }
-int uiGetBrightness() { return brightness; }
 void uiScreenOff() { applyBacklight(0); }
 
 float batVolts() { return batV; }
@@ -179,16 +184,21 @@ void uiText(const char *who, const char *text, bool fresh) {
     // Sistem notu ("Mikrofon tamam."): konuşmaya karışmaz, bir süre en alttaki gri satırda görünür
     ekran::temizle(text, notBuf, sizeof(notBuf), true);
     notAt = simdi | 1;
-  } else if (kullanici) {
-    // Nova konuşmaya başladıktan hemen sonra gelen gecikmeli hece ("Sel" + "am") aynı sözün devamıdır
-    int son = -1;
-    for (int i = msjAdet - 1; i >= 0; i--) if (msjAt(i).kim == 0) { son = i; break; }
-    UiMesaj &m = (!fresh && son >= 0 && (uint32_t)(simdi - sonKulMs) < KUL_EK_MS) ? msjAt(son) : msjYeni(0);
-    ekran::ekle(m.s, MSJ_MAX, text, nullptr, gecici, GECICI_MAX);
-    sonKulMs = simdi;
   } else {
-    UiMesaj &m = (msjAdet && msjAt(msjAdet - 1).kim == 1) ? msjAt(msjAdet - 1) : msjYeni(1);
+    // Aynı konuşanın son sözü: devamıysa ona eklenir, değilse yeni söz açılır
+    uint8_t kim = kullanici ? 0 : 1;
+    uint32_t &sonMs = kullanici ? sonKulMs : sonNovaMs, gecen = simdi - sonMs;
+    int son = -1;
+    for (int i = msjAdet - 1; i >= 0; i--) if (msjAt(i).kim == kim) { son = i; break; }
+    bool enSon = son >= 0 && son == msjAdet - 1;
+    bool devam = son >= 0 && !fresh &&
+                 (kullanici ? gecen < (uint32_t)(enSon ? KUL_AYNI_MS : KUL_EK_MS)      // geç gelen hece ("Sel" + "am")
+                            : enSon || (state == UI_SPEAK && gecen < NOVA_EK_MS));
+    UiMesaj &m = devam ? msjAt(son) : msjYeni(kim);
+    if (devam && kullanici && gecen > KUL_EK_MS) ekran::ekle(m.s, MSJ_MAX, " ", nullptr, gecici, GECICI_MAX);
     ekran::ekle(m.s, MSJ_MAX, text, nullptr, gecici, GECICI_MAX);
+    sonMs = simdi;
+    sonYaziNova = !kullanici;
   }
   xSemaphoreGive(mux);
 }
@@ -197,7 +207,8 @@ void uiClearText() {
   if (!mux || !msj) return;
   xSemaphoreTake(mux, portMAX_DELAY);
   msjBas = msjAdet = 0;
-  sonKulMs = 0;
+  sonKulMs = sonNovaMs = 0;
+  sonYaziNova = false;
   notAt = 0;
   xSemaphoreGive(mux);
 }
@@ -401,101 +412,69 @@ static uint32_t gonder(const uint16_t *yeni, const uint16_t *eski, bool hepsi, u
 #endif
   uint32_t toplam = 0, pen = 0;
   bool acik = false;
-  for (int y = 0; y < SCR_H; y++) {
-    const uint16_t *a = yeni + y * SCR_W, *b = eski + y * SCR_W;
-    if (!hepsi && memcmp(a, b, SCR_W * sizeof(uint16_t)) == 0) continue;
-    int x = 0;
-    while (x < SCR_W) {
-      if (!hepsi && a[x] == b[x]) { x++; continue; }
-      int bas = x, son = x;
-      for (int i = x + 1; i < SCR_W && i - son <= BOSLUK; i++)
-        if (hepsi || a[i] != b[i]) son = i;
-      int w = son - bas + 1;
-      if (!acik) { tft.startWrite(); acik = true; }
-      tft.setAddrWindow(bas, y, w, 1);
-      tft.writePixels((uint16_t *)a + bas, w, true, false);
-      toplam += w;
-      pen++;
-      x = son + 1;
-    }
-  }
+  auto yolla = [&](const pencere::Kutu &k) {
+    if (!acik) { tft.startWrite(); acik = true; }
+    int w = k.x1 - k.x0 + 1;
+    tft.setAddrWindow(k.x0, k.y0, w, k.y1 - k.y0 + 1);
+    for (int y = k.y0; y <= k.y1; y++) tft.writePixels((uint16_t *)yeni + y * SCR_W + k.x0, w, true, false);
+    toplam += w * (k.y1 - k.y0 + 1);
+    pen++;
+  };
+  if (hepsi) yolla({0, 0, SCR_W - 1, SCR_H - 1});
+  else pencere::topla(yeni, eski, SCR_W, SCR_H, yolla);
   if (acik) tft.endWrite();
   *pencere = pen;
   return toplam;
 }
 
 // yumusa: bu karede hedefe yaklaşma oranı (2.9.29: kare süresine göre; 20 kare/sn'de 0,22)
+// Durum LED'i (2.9.38): ekranla aynı iki renk. Konuşurken renk iki sesin payına göre akar; eskiden 0,08 / 0,06
+// eşiğinde aniden değişiyordu.
+static float ledKat(uint32_t c) {                // en güçlü kanal en az 0,7 olsun
+  int e = 1;
+  for (int i = 0; i <= 16; i += 8) { int k = (c >> i) & 255; if (k > e) e = k; }
+  return e < 24 ? 1 / 255.0f : e < 178 ? 0.7f / e : 1 / 255.0f;
+}
+
 static void updateAuroraLed(UiState s, float t, float mik, float ses, int ota, float yumusa) {
 #if PIN_RGB_LED >= 0
   if (ledOverride) return;
-  float tr = 0, tg = 0, tb = 0;
+  const float EN_COK = 50.0f;
+  float pay = 0, isik = 0;                       // pay: 0 kullanıcının rengi, 1 Nova'nın
+  bool kirmizi = false;
+  static float payY = 0.5f;
   switch (s) {
-    case UI_IDLE:
-      break;
+    case UI_IDLE: break;
     case UI_BOOT:
     case UI_WIFI:
-    case UI_SERVER: {
-      float b = 0.5f + 0.5f * sinf(t * 2.5f);
-      tr = 14.0f + 12.0f * b;
-      tg = 6.0f + 6.0f * b;
-      tb = 28.0f + 18.0f * b;
-      break;
-    }
-    case UI_OTA: {
-      float frac = constrain(ota, 0, 100) / 100.0f;
-      tr = 28.0f + 20.0f * frac;
-      tg = 11.0f + 7.0f * frac;
-      tb = 46.0f - 43.0f * frac;
-      break;
-    }
-    case UI_LOWBAT: {
-      float pul = 0.35f + 0.65f * fabsf(sinf(t * 2.2f));
-      tr = 36.0f * pul;
-      break;
-    }
-    case UI_THINK: {
-      float k = 0.5f + 0.5f * sinf(t * 3.2f);
-      tr = 28.0f + 20.0f * k;
-      tg = 11.0f + 7.0f * k;
-      tb = 46.0f - 43.0f * k;
-      break;
-    }
+    case UI_SERVER: isik = 0.35f + 0.35f * (0.5f + 0.5f * sinf(t * 2.5f)); break;
+    case UI_OTA: pay = constrain(ota, 0, 100) / 100.0f; isik = 0.8f; break;
+    case UI_LOWBAT: kirmizi = true; isik = 0.35f + 0.65f * fabsf(sinf(t * 2.2f)); break;
+    case UI_THINK: pay = 0.5f + 0.5f * sinf(t * 3.2f); isik = 0.8f; break;
     case UI_LISTEN:
     case UI_SPEAK: {
-      if (mik > 0.08f && ses > 0.06f) {
-        float lum = 0.62f + 0.38f * (mik > ses ? mik : ses);
-        tr = 44.0f * lum;
-        tg = (12.0f + ses * 8.0f) * lum;
-        tb = (28.0f + mik * 12.0f) * lum;
-      } else if (mik > 0.08f) {
-        float lum = 0.62f + 0.38f * mik;
-        tr = 30.0f * lum;
-        tg = 12.0f * lum;
-        tb = 48.0f * lum;
-      } else if (ses > 0.06f) {
-        float lum = 0.62f + 0.38f * ses;
-        tr = 48.0f * lum;
-        tg = 18.0f * lum;
-        tb = 3.0f * lum;
-      } else {
-        float b = 0.5f + 0.5f * sinf(t * 1.9f);
-        tr = 8.0f + 5.0f * b;
-        tg = 4.0f + 3.0f * b;
-        tb = 14.0f + 8.0f * b;
-      }
+      float top = mik + ses, guc = mik > ses ? mik : ses;
+      if (top > 0.04f) payY += (ses / top - payY) * yumusa;
+      pay = payY;
+      isik = 0.22f + 0.06f * sinf(t * 1.9f) + 0.72f * guc;
       break;
     }
   }
-  ledR += (tr - ledR) * yumusa;
-  ledG += (tg - ledG) * yumusa;
-  ledB += (tb - ledB) * yumusa;
-  if (tr == 0 && ledR < 0.5f) ledR = 0;
-  if (tg == 0 && ledG < 0.5f) ledG = 0;
-  if (tb == 0 && ledB < 0.5f) ledB = 0;
-  int r = (int)(ledR + 0.5f), g = (int)(ledG + 0.5f), b = (int)(ledB + 0.5f);
-  if (r != lastLedR || g != lastLedG || b != lastLedB) {
-    lastLedR = r; lastLedG = g; lastLedB = b;
-    rgbLedWrite(PIN_RGB_LED, r, g, b);
+  uint32_t a = kirmizi ? 0xFF0000 : renkSen, b = kirmizi ? 0xFF0000 : renkNova;
+  float hedef[3], *led[3] = {&ledR, &ledG, &ledB};
+  int c[3];
+  for (int i = 0; i < 3; i++) {
+    // LED ekrandan doygun değil: ara tonlar karesiyle kısılır, yoksa her renk beyaza kaçar. Koyu renk kendi tonunda
+    // parlatılır (2.9.38): LED'de koyu mor diye bir şey yok, neredeyse sönük kalıyordu.
+    float x = ((a >> (16 - 8 * i)) & 255) * ledKat(a), y = ((b >> (16 - 8 * i)) & 255) * ledKat(b);
+    hedef[i] = EN_COK * (isik > 1 ? 1 : isik) * (x * x * (1 - pay) + y * y * pay);
+    *led[i] += (hedef[i] - *led[i]) * yumusa;
+    if (isik == 0 && *led[i] < 0.5f) *led[i] = 0;
+    c[i] = (int)(*led[i] + 0.5f);
+  }
+  if (c[0] != lastLedR || c[1] != lastLedG || c[2] != lastLedB) {
+    lastLedR = c[0]; lastLedG = c[1]; lastLedB = c[2];
+    rgbLedWrite(PIN_RGB_LED, c[0], c[1], c[2]);
   }
 #else
   (void)s; (void)t; (void)mik; (void)ses; (void)ota; (void)yumusa;
@@ -526,9 +505,9 @@ size_t uiStatsText(char *out, size_t cap, bool donemBitti) {
   if (n <= 0 || (size_t)n >= cap) return 0;
   // 2.9.29: ayrıntı sığarsa (kayıt satırı); sığmazsa (panelin 120 baytlık alanı) yalnızca yukarısı
   int e = snprintf(out + n, cap - n,
-                   " | çizim: zemin %.1f, şekil %.1f, yazı %.1f ms (şerit önbellekten %%%.0f) | %u pencere/kare | son dönemde "
+                   " | çizim: zemin %.1f, şekil %.1f, yazı %.1f ms | %u pencere/kare | son dönemde "
                    "en uzun kare arası %u ms, takılma %u, çizim en çok %u ms, gönderim en çok %u ms",
-                   olcZemin, olcSekil, olcYazi, olcSerit * 100.0f, (unsigned)olcPencere, (unsigned)donemAra,
+                   olcZemin, olcSekil, olcYazi, (unsigned)olcPencere, (unsigned)donemAra,
                    (unsigned)donemTakilma, (unsigned)donemCiz, (unsigned)donemGonder);
   if (e > 0 && (size_t)(n + e) < cap) n += e;
   else out[n] = 0;
@@ -558,13 +537,15 @@ static void uiTask(void *) {
     UiState s = state;
     if (s != lastState) {
       // Kayıt (2.9.15): konuşma sırasında ekranın neyi gösterdiği, zaman damgasıyla
-      if (s == UI_LISTEN || s == UI_THINK || s == UI_SPEAK || (s == UI_IDLE && lastState != (UiState)255))
+      if (linkVerbose() && (s == UI_LISTEN || s == UI_THINK || s == UI_SPEAK || (s == UI_IDLE && lastState != (UiState)255)))
         Log.printf("[ekran] %s\n", s == UI_LISTEN ? "dinliyor" : s == UI_THINK ? "düşünüyor" : s == UI_SPEAK ? "konuşuyor" : "uyku");
       lastState = s;
     }
 
     // Ses seviyeleri: yumuşak yükseliş ve sakin sönümleme. Konuşma ekranında dış kabuk ve LED bu zarfa uyar.
-    bool sohbet = s == UI_LISTEN || s == UI_THINK || s == UI_SPEAK;
+    // 2.9.37: bağlanırken ön kayıt sürüyorsa da konuşma ekranı ("konuşabilirsin"): çekirdek sese tepki verir
+    bool onKayit = s == UI_SERVER && linkOnKayitta();
+    bool sohbet = s == UI_LISTEN || s == UI_THINK || s == UI_SPEAK || onKayit;
     // 2.9.29: konuşma ekranında zarf ve LED kare sayısına değil geçen süreye göre yumuşar (kare gecikince
     // tepki de gecikmesin). 20 kare/sn'de eskisiyle aynı (yükseliş 0,42, sönüm 0,85, LED 0,22); diğer
     // ekranlarda eskisi gibi kare başına.
@@ -581,7 +562,8 @@ static void uiTask(void *) {
     updateAuroraLed(s, aniT, mik, ses, (int)otaPct, 1.0f - powf(1.0f - 0.22f, adim));
 
     ekran::Veri v;
-    v.durum = ekranDurumu(s);
+    v.durum = onKayit ? ekran::DINLIYOR : ekranDurumu(s);
+    v.baglaniyor = onKayit;
     v.t = aniT;                                    // saatte bir başa döner (float hassasiyeti)
     v.mik = mik;
     v.ses = ses;
@@ -602,11 +584,14 @@ static void uiTask(void *) {
     int ekN = 0;
     xSemaphoreTake(mux, portMAX_DELAY);
     for (int i = 0; i < msjAdet; i++) {
-      aMsj[i] = msjAt(i);
+      const UiMesaj &m = msjAt(i);               // yalnızca yazının kendisi: tampon 1 KB
+      aMsj[i].kim = m.kim;
+      strcpy(aMsj[i].s, m.s);
       ekMsj[ekN].kim = aMsj[i].kim;
       ekMsj[ekN].s = aMsj[i].s;
       ekN++;
     }
+    v.novaOnde = sonYaziNova || (s == UI_SPEAK && sonNovaMs && now - sonNovaMs < NOVA_EK_MS);
     bool notVar = notAt && (s == UI_BOOT || now - notAt < NOT_MS);
     strcpy(aNot, notVar ? notBuf : "");
     strcpy(aHava, havaBuf);
@@ -642,6 +627,7 @@ static void uiTask(void *) {
     sonKare = now;
 
     uint32_t t0 = micros();
+    ekran::renkler(renkSen, renkNova);
     ekran::ciz(kare, v);
     uint32_t t1 = micros();
     uint32_t pencere = 0;
@@ -657,12 +643,15 @@ static void uiTask(void *) {
     olcZemin = olcZemin * 0.95f + ekran::olcum.zemin / 1000.0f * 0.05f;
     olcSekil = olcSekil * 0.95f + ekran::olcum.sekil / 1000.0f * 0.05f;
     olcYazi = olcYazi * 0.95f + ekran::olcum.yazi / 1000.0f * 0.05f;
-    olcSerit = olcSerit * 0.95f + (ekran::olcum.serit ? 0.05f : 0.0f);
     if ((t1 - t0) / 1000 > donemCiz) donemCiz = (t1 - t0) / 1000;
     if ((t2 - t1) / 1000 > donemGonder) donemGonder = (t2 - t1) / 1000;
 
-    int fps = (s == UI_IDLE) ? UYKU_FPS : (s == UI_LOWBAT ? 2 : UI_FPS);
+    int fps = (s == UI_IDLE && !ekran::hareketli()) ? UYKU_FPS : (s == UI_LOWBAT ? 2 : strcmp(linkTasimaAdi(), "webrtc") ? UI_FPS : UI_FPS_RTC);
     uint32_t periyot = 1000 / fps, gecen = millis() - now;
+    // Kare pahalıysa hız kendiliğinden düşer (ses ve ağ da çekirdek 0'da). 2.9.41: süreler duvar saati, ağ görevinin
+    // kestiği zaman da içinde; işlemci payı bunun ~%60'ı. Bu yüzden 1,5 yerine 1,3.
+    uint32_t enAz = (uint32_t)((olcCiz + olcGonder) * 1.3f);
+    if (periyot < enAz) periyot = enAz;
     oncekiPeriyot = periyot;
     vTaskDelay(pdMS_TO_TICKS(gecen + 2 < periyot ? periyot - gecen : 2));   // boşta görev de çalışsın
   }
@@ -685,7 +674,7 @@ void uiBegin() {
   tft.initR(TFT_TAB);
   tft.setSPISpeed(TFT_SPI_HZ);
   tft.setRotation(TFT_ROTATION);
-  tft.fillScreen(ekran::rgb(0x03, 0x03, 0x07));
+  tft.fillScreen(0x0821);
   analogSetPinAttenuation(PIN_BAT_ADC, ADC_11db);
 
   size_t boy = (size_t)SCR_W * SCR_H * sizeof(uint16_t);

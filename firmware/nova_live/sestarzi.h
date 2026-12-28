@@ -29,6 +29,15 @@ inline int enerjiCoz(const char *d) {
   return -1;
 }
 
+// 2.9.41: atılganlık (speech_eagerness), nova_live.ino ATILGAN sırası: 0 = varsayılan (gönderilmez)
+inline int atilganCoz(const char *d) {
+  if (!strcmp(d, "varsayilan") || !strcmp(d, "default")) return 0;
+  if (!strcmp(d, "low") || !strcmp(d, "dusuk")) return 1;
+  if (!strcmp(d, "medium") || !strcmp(d, "orta")) return 2;
+  if (!strcmp(d, "high") || !strcmp(d, "yuksek")) return 3;
+  return -1;
+}
+
 inline const char *hizAdi(int v) { return v == DUSUK ? "yavaş" : v == YUKSEK ? "hızlı" : "normal"; }
 inline const char *enerjiAdi(int v) { return v == DUSUK ? "sakin" : v == YUKSEK ? "canlı" : "normal"; }
 

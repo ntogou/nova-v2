@@ -18,6 +18,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "wsclient.h"
+#include "gecikme.h"
 
 enum LinkState : uint8_t { LINK_IDLE, LINK_CONNECTING, LINK_LISTEN, LINK_THINK, LINK_SPEAK };
 
@@ -38,6 +39,7 @@ struct LinkHooks {
   bool (*wakeCountOnly)() = nullptr;
   // Oturum hazır olunca çalınan kısa ses ("şimdi konuşabilirsin"); süresini (ms) döner. Bu süre boyunca
   // mikrofon modele verilmez. nullptr: ses yok.
+  uint32_t (*wakeChime)() = nullptr;    // "Hey Nova" / düğme: hemen çalar (2.9.37); süresini (ms) döner
   uint32_t (*readyChime)() = nullptr;
   // Bağlanmadan hemen önce çağrılır (iç RAM durumunu kayda yazmak için). nullptr: yok.
   void (*beforeConnect)() = nullptr;
@@ -78,7 +80,10 @@ enum { TS_YOK = 0, TS_SES = 1, TS_SESSIZ = 2 };
 enum { TO_HAZIR = 1, TO_KAPANDI, TO_ILK_SES, TO_HOPARLOR, TO_CEVAP_BITTI, TO_YAZI };
 
 bool linkBegin(WsTransport *t, const LinkHooks &hooks);
-void linkLoop();                  // ağ görevinden sürekli çağrılır
+void linkLoop();
+// Uykudayken ağ görevi uzun bir HTTPS isteğindeyken çağrılır (2.9.39): uyandırma motoru dinlemeyi sürdürür.
+// true: biri Nova'yı istiyor, istek yarıda bırakılsın.
+bool linkBostaDinle();                  // ağ görevinden sürekli çağrılır
 // Taşıma katmanını değiştirir (Aşama 3; tasima.h). nullptr: WebSocket'e döner. Önceki taşımayı döner;
 // oturum sürerken değiştirmez ve nullptr döner. Ağ görevinden çağrılmalı. Bugün masaüstü testi kullanıyor; WebRTC Aşama 4'te.
 class Tasima;
@@ -103,6 +108,7 @@ uint16_t linkModeleGiden();
 void linkNotify(const char *text);
 void linkSetVerbose(bool on);
 void linkSetWakeEnabled(bool on);  // uyandırma sözünü aç/kapa (kapalıyken motor kaldırılır)
+bool linkOnKayitta();   // bağlanırken mikrofon ön kayda alınıyor (2.9.37)
 void linkWakeRearm();              // uyandırma ayarı değişti: motoru kaldırıp yeniden kur
 void linkSetHold(bool on);         // bakım (kablosuz yükleme, yankı ölçümü): oturumu kapat, uyandırmayı ve bağlanmayı durdur
 // Uykudayken cihaz başka bir şifreli bağlantı kuracak (hava durumu): uyandırma motoru kaldırılır (iç RAM
@@ -121,8 +127,12 @@ const char *linkVoiceName();
 // gider; kullanıcının sözü yazıya dökülünce Nova'nın kalan sesi kesilir. Sonraki oturumda geçerli.
 void linkSetBargeIn(bool on);
 bool linkBargeIn();
+// 2.9.37 (deneme): Nova konuşurken gelen sözde cihaz kesmez, susma kararı modelin. Hemen geçerli.
+void linkSetKesmeModelde(bool on);
+bool linkKesmeModelde();
 bool linkVerbose();
 LinkState linkState();
+gecikme::Asama linkAsama();          // panelin "Hız" sekmesi: bağlanmanın hangi adımında (2.9.38)
 const char *linkStateName();
 uint32_t linkBackendSince();       // arka modele soru devredildiyse o an (millis), değilse 0
 void linkPrintStats();

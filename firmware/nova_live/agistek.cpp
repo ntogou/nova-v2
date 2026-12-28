@@ -6,7 +6,7 @@
 
 #ifndef NOVA_HOST_TEST
 #include <Arduino.h>
-#include <NetworkClientSecure.h>
+#include "tls_oturum.h"
 #include "esp_heap_caps.h"
 #include "mbedtls/platform.h"
 #include "config.h"
@@ -145,17 +145,23 @@ int tlsBlokSay() {
   return n;
 }
 
+bool (*httpsBekleme)() = nullptr;
+static bool kesildi = false;
+bool httpsKesildi() { return kesildi; }
+static bool birak() { return kesildi = httpsBekleme && httpsBekleme(); }
+
 static int httpsIstekIc(const char *host, const char *yontem, const char *yol, const char *ekBasliklar, const char *govde,
                         size_t govdeLen, char *buf, size_t cap, char **cevap, size_t *cevapLen, uint32_t zamanAsimiMs,
                         char *hata, size_t hcap) {
-  NetworkClientSecure c;
+  OturumluTls c;
+  kesildi = false;
   c.useBuiltinCACertBundle();
   c.setHandshakeTimeout(10);
-  if (!c.connect(host, 443, 10000)) {
+  if (!c.baglan(host, 443, 10000, !strcmp(host, OPENAI_HOST))) {
     char e[100] = "";
-    c.lastError(e, sizeof(e));
+    int kod = c.lastError(e, sizeof(e));
     snprintf(hata, hcap, "bağlanılamadı%s%s", e[0] ? ": " : "", e);
-    if (tlsSonuc(false)) {
+    if (!tlsAgHatasi(c.tcpKuruldu(), kod) && tlsSonuc(false)) {
       size_t o = strlen(hata);
       snprintf(hata + o, hcap - o, " (TLS PSRAM'de art arda kurulamadı: bu açılışta iç RAM düzenine dönüldü)");
     }
@@ -174,6 +180,7 @@ static int httpsIstekIc(const char *host, const char *yontem, const char *yol, c
   size_t n = 0;
   uint32_t t0 = millis();
   while ((c.connected() || c.available()) && millis() - t0 < zamanAsimiMs) {
+    if (!n && birak()) { c.stop(); snprintf(hata, hcap, "bırakıldı: Nova uyandırıldı"); return -1; }   // cevap başladıysa biter
     if (n >= cap - 1) { uint8_t at[256]; if (c.read(at, sizeof(at)) <= 0) delay(5); continue; }
     int k = c.read((uint8_t *)buf + n, cap - 1 - n);
     if (k > 0) n += (size_t)k;

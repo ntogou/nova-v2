@@ -86,15 +86,7 @@ struct EchoGate {
   int hangChunks = 8;        // açıldıktan sonra açık kalma (parça)
   int hang = 0;
   int hit = 0;               // eşiğin hemen üstündeki ardışık parça sayısı (tek parçalık patlamalı harf yankısını eler)
-  // Ses kısma için (2.8.7): eşiğe yakın ses (kullanıcı konuşmaya başlıyor olabilir). Eşiğin duckFrac katını
-  // ardışık nearNeed parça aşarsa ya da kapı açıksa "aday" olur; ses kısılınca yankı düşer, söz eşiği geçer.
-  // 2.8.7'de (eşiğin 6 dB altı, 2 parça) Nova tek başına konuşurken ~5 sn'de 1-3 kez kısıldı, duyuldu;
-  // 2.8.8'de 4 dB / 3 parça.
-  float duckFrac = 0.63f;    // eşiğin 4 dB altı
-  int nearNeed = 3;          // ardışık parça (~96 ms)
-  int nearRun = 0;
   static constexpr float LIVE_BAND_DB = 3.0f;   // canlı oranın hızlı öğrenildiği bant (üstü yavaş)
-  bool candidate = false;
   // Net söz (2.9.16): Nova konuşurken çıkış eşiğin netDb üstünde ardışık netNeed parça kalırsa "net": sesi kısmak
   // için. Sızan yankı eşiğin hemen üstünde kalır (0-5 dB); araya giren kullanıcı 15-25 dB üstünde (28 Kasım WAV'ı).
   float netDb = 10.0f;
@@ -102,7 +94,12 @@ struct EchoGate {
   int netRun = 0;
   bool net = false;
   float esik = 0;            // son parçadaki kapı eşiği (2.9.28: hızlı kesme sayacı kullanıyor)
-  uint32_t liveN = 0;        // canlı orana katılan parça sayısı (açılıştan beri)
+  uint32_t liveN = 0;        // canlı orana katılan parça sayısı (yenidenOgren sıfırlar)
+  // 2.9.41: Nova ses çıkarırken kapı bu kadar parça hiç kapanmazsa duyulan yankıdır: hızlı öğrenmeye dönülür. Ses %80'den
+  // %100'e çıkınca canlı oran -45'te kaldı, -22'ye ~130 sn'de tırmandı; o arada kapı %70-96 açıktı.
+  static constexpr int ACIK_SINIR = 90;
+  int acikN = 0;
+  void yenidenOgren() { liveN = 0; acikN = 0; }
   void set(float residRefDb, float margin, int hangN) {
     if (residRefDb != baseDb || !liveN) liveDb = residRefDb;   // ölçüm değiştiyse canlı tahmin baştan
     baseDb = residRefDb;
@@ -117,7 +114,7 @@ struct EchoGate {
   bool decide(float refRms, float outRms) {
     refEnv = refRms > refEnv * envDecay ? refRms : refEnv * envDecay;
     bool far = refEnv > farMin;
-    if (!far) { hang = 0; hit = 0; nearRun = 0; candidate = false; netRun = 0; net = false; return true; }
+    if (!far) { hang = 0; hit = 0; netRun = 0; net = false; return true; }
     float ratioDb = dbOf(outRms) - dbOf(refEnv);
     float thr = refEnv * powf(10.0f, thresholdDb() / 20.0f);
     if (thr < nearFloor) thr = nearFloor;
@@ -142,18 +139,18 @@ struct EchoGate {
       if (liveDb < baseDb) liveDb = baseDb;
       if (liveDb > baseDb + 30) liveDb = baseDb + 30;
       liveN++;
+      acikN = userish ? acikN + 1 : 0;
+      if (acikN >= ACIK_SINIR && liveN >= 60) yenidenOgren();
     }
-    nearRun = outRms > thr * duckFrac ? nearRun + 1 : 0;
-    candidate = nearRun >= nearNeed;
     // Yalnızca Nova bu parçada gerçekten ses çıkarırken: sustuktan sonra zarf sönerken gelen söz kısma sayılmaz
     netRun = (refRms > farMin && outRms > thr * powf(10.0f, netDb / 20.0f)) ? netRun + 1 : 0;
     net = netRun >= netNeed;
     if (outRms > thr) {
-      if (hang > 0 || outRms > thr * 1.35f || ++hit >= 2) { hang = hangChunks; candidate = true; return true; }
+      if (hang > 0 || outRms > thr * 1.35f || ++hit >= 2) { hang = hangChunks; return true; }
       return false;
     }
     hit = 0;
-    if (hang > 0) { hang--; candidate = true; return true; }
+    if (hang > 0) { hang--; return true; }
     return false;
   }
 };
@@ -254,15 +251,62 @@ struct AltBant {
   }
 };
 
-// Ses kısma kazancı (çalma görevinde blok başına): hedefe hızlı iner (2 blok), yavaş çıkar (~150 ms).
-struct DuckGain {
-  float g = 1.0f;
-  // target: 1 ya da kısık kazanç. Dönüş: bu bloğun sonundaki kazanç (blok içinde g0'dan buna doğrusal geçilir)
-  float step(float target) {
-    if (target < g) g = g - (1.0f - target) * 0.5f < target ? target : g - (1.0f - target) * 0.5f;
-    else if (target > g) g = g + 0.07f > target ? target : g + 0.07f;
-    return g;
+// ---------- 'a' ölçümünün ses kademeleri (2.9.41) ----------
+// Konuşmaya benzer deneme sesi, 24 kHz. Hışırtı bozulmayı göstermiyor: enerjisi 400 Hz üstünde ve düzgün dağılmış. Burada
+// perdesi gezen gırtlak sesi üç formant süzgecinden geçer, saniyede ~4 hece, her üçüncü hecenin başında "s" var.
+struct DenemeSesi {
+  struct Rez {                                    // iki kutuplu rezonatör (formant)
+    float a1 = 0, a2 = 0, g = 0, y1 = 0, y2 = 0;
+    void kur(float f, float bant) {
+      float r = expf(-(float)M_PI * bant / 24000.0f);
+      a1 = 2.0f * r * cosf(2.0f * (float)M_PI * f / 24000.0f);
+      a2 = -r * r;
+      g = 1.0f - r;
+    }
+    float adim(float x) { float y = g * x + a1 * y1 + a2 * y2; y2 = y1; y1 = y; return y; }
+  };
+  static constexpr int HECE = 6000;               // 250 ms
+  Rez f1, f2, f3;
+  uint32_t n = 0, tohum = 0x1234567u;
+  float faz = 0, egim = 0, once = 0;
+  int16_t sonraki() {
+    static const float SESLI[5][2] = {{750, 1300}, {450, 1900}, {300, 2250}, {500, 950}, {330, 800}};   // a e i o u
+    uint32_t h = n / HECE, i = n % HECE;
+    if (i == 0) { const float *s = SESLI[(h * 3 + h / 5) % 5]; f1.kur(s[0], 80); f2.kur(s[1], 110); f3.kur(2700, 170); }
+    float zarf = sinf((float)M_PI * i / HECE);
+    faz += (125.0f + 35.0f * sinf(2.0f * (float)M_PI * 0.6f * n / 24000.0f)) / 24000.0f;
+    float darbe = 0;
+    if (faz >= 1.0f) { faz -= 1.0f; darbe = 1.0f; }
+    egim = 0.90f * egim + darbe;                  // gırtlağın tiz eğimi
+    float s = f1.adim(egim) + 1.0f * f2.adim(egim) + 0.7f * f3.adim(egim);
+    tohum = tohum * 1664525u + 1013904223u;
+    float hs = (float)(int32_t)(tohum >> 16) / 32768.0f - 1.0f, tiz = hs - once;
+    once = hs;
+    float v = 10500.0f * s * zarf * zarf;
+    if (h % 3 == 2 && i < 1700) v = 1500.0f * tiz * sinf((float)M_PI * i / 1700.0f);
+    n++;
+    return (int16_t)(v > 32000.0f ? 32000.0f : (v < -32000.0f ? -32000.0f : v));
   }
 };
+struct SesKademe {
+  int ses;                   // ses ayarı (%)
+  bool ok;
+  float yankiDb;             // mikrofondaki yankı (dBFS)
+  float hep, ust;            // doğrusal yankı silmenin bastırması (dB): toplam ve 1 kHz üstü
+};
+// Doğrusal silme yalnızca bozulmamış yankıyı silebilir: ses açılınca bastırma düşüyorsa hoparlör yolu bozuyordur. En yüksek
+// temiz kademe, kendinden kısık kademelerin en iyisinden en çok 'pay' dB geride olandır. (Kısık seste oda gürültüsü
+// bastırmayı az gösterir; o yalnızca eşiği gevşetir.) Kademeler artan sırada. 0 = karar yok.
+inline int temizSes(const SesKademe *k, int n, float pay = 4.0f) {
+  int en = 0;
+  float hep = -99, ust = -99;
+  for (int i = 0; i < n; i++) {
+    if (!k[i].ok || k[i].hep < hep - pay || k[i].ust < ust - pay) break;
+    en = k[i].ses;
+    if (k[i].hep > hep) hep = k[i].hep;
+    if (k[i].ust > ust) ust = k[i].ust;
+  }
+  return en;
+}
 
 }  // namespace echomath

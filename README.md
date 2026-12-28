@@ -22,7 +22,7 @@ Nova V2 started as an upgrade and turned into a different project. The frame is 
 - Remembers notes about you, even the ones it forgot to save while talking: after each conversation, a second model reads the transcript and decides what's worth keeping and what's out of date.
 - Searches the web and sets timers and alarms by voice, and changes its own volume, brightness and settings.
 - Checks the weather every hour and pulls a short news digest three times a day.
-- Has its own copper-coloured UI on a 1.8" screen, and a web panel at nova.local for live logs and wireless updates.
+- Has its own UI on a 1.8" screen, a two-coloured liquid shape that moves with your voice and Nova's, and a web panel at nova.local for live logs, settings and wireless updates.
 
 ## How it works
 
@@ -55,7 +55,7 @@ The WebRTC build (`NOVA_RTC=1`) opens a session with an HTTP POST and an SDP off
 
 ### A wake word of my own
 
-Espressif's "Hey Nova" was trained on synthetic English voices and kept missing me. I trained a small streaming model with [microWakeWord](https://github.com/kahrendt/microWakeWord): about 900 English voices from Piper (LibriTTS-R) plus German, French and Dutch ones, some phoneme strings closer to how a Turkish speaker says it, and hard negatives like "hey nora", "supernova" and "casanova". It's 62 KB as an int8 TensorFlow Lite Micro model and runs on the S3 with the same feature front end the training used (pymicro-features, built as an ESP-IDF component). Running the device's C++ engine on a desktop against fresh synthetic voices, it caught about 85% of them. The next step is retraining with recordings of my own voice, which the web panel can now capture from Nova's own mic. The scripts are in `firmware/nova_tools/uyandirma_egitim`.
+Espressif's "Hey Nova" was trained on synthetic English voices and kept missing me. I trained a small streaming model with [microWakeWord](https://github.com/kahrendt/microWakeWord): about 900 English voices from Piper (LibriTTS-R) plus German, French and Dutch ones, some phoneme strings closer to how a Turkish speaker says it, and hard negatives like "hey nora", "supernova" and "casanova". It's 62 KB as an int8 TensorFlow Lite Micro model and runs on the S3 with the same feature front end the training used (pymicro-features, built as an ESP-IDF component). The first version learned only from synthetic voices and hardly ever heard me, so the current one is also trained on "Hey Nova"s recorded through Nova's own mic (the web panel captures them). On a desktop, streaming recordings it had never seen, it caught 20 out of 20 (the version before caught 1), with about 0.2 false wakes per hour over 15 hours of other people's speech. That is one voice in one room. The scripts are in `firmware/nova_tools/uyandirma_egitim`.
 
 ### Running out of RAM
 
@@ -146,14 +146,14 @@ Each should end with `SONUC: GECTI` ("passed"). With the ESP-IDF components set 
 ## Known limits
 
 - GPT-Live is billed per connected minute (about $0.05), silence included, so sessions close on their own after a short silence.
-- When you interrupt, Nova stops only after the server has transcribed you, so there's a short delay.
-- Both wake word models were trained on synthetic voices. Espressif's works if you say it clearly; mine is new and hasn't had much time on the device yet.
+- When you interrupt, Nova stops after the server has transcribed you or after about 0.8 s of clear speech, so there's a short delay.
+- Espressif's wake word model was trained on synthetic voices and works if you say it clearly. Mine is also trained on my own recordings, so it may miss other voices until you retrain it, and it hasn't had much time on the device yet.
 - On the WebRTC build the echo canceller removes less of Nova's voice above about 1 kHz than on the WebSocket build, so the model sometimes hears pieces of its own reply. I'm still measuring why.
 - Very loud playback pushes the speakers out of their linear range and the echo cancellation gets worse.
 - Comments and logs are in Turkish.
 
 ## Credits and license
 
-Thanks to [Espressif ESP-SR](https://github.com/espressif/esp-sr) for WakeNet, the AEC and the "Hey Nova" model, [esp-webrtc-solution](https://github.com/espressif/esp-webrtc-solution) for `esp_peer`, [microWakeWord](https://github.com/kahrendt/microWakeWord), [pymicro-features](https://github.com/rhasspy/pymicro-features), [esp-tflite-micro](https://github.com/espressif/esp-tflite-micro) and [Piper](https://github.com/rhasspy/piper) for the custom wake word, and to [RIO](https://github.com/mk14ray/RIO-XIAO-ESP32-S3-Gemini-Live-Voice-Assistant), which showed me codec-less echo cancellation on an ESP32-S3 was doable. Also Adafruit GFX and ST7735, ArduinoJson, the Chakra Petch font (OFL) and Open-Meteo.
+Thanks to [Espressif ESP-SR](https://github.com/espressif/esp-sr) for WakeNet, the AEC and the "Hey Nova" model, [esp-webrtc-solution](https://github.com/espressif/esp-webrtc-solution) for `esp_peer`, [microWakeWord](https://github.com/kahrendt/microWakeWord), [pymicro-features](https://github.com/rhasspy/pymicro-features), [esp-tflite-micro](https://github.com/espressif/esp-tflite-micro) and [Piper](https://github.com/rhasspy/piper) for the custom wake word, and to [RIO](https://github.com/mk14ray/RIO-XIAO-ESP32-S3-Gemini-Live-Voice-Assistant), which showed me codec-less echo cancellation on an ESP32-S3 was doable. Also Adafruit GFX and ST7735, ArduinoJson, the Instrument Sans font (OFL) and Open-Meteo.
 
 MIT licensed; third-party parts keep their own licenses.

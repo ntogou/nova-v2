@@ -6,6 +6,7 @@
 #include <math.h>
 #include "config.h"
 #include "sozkesme.h"
+#include "gecikme.h"
 #include "utf8kopya.h"
 #include "secrets.h"
 #include "audio.h"
@@ -29,8 +30,6 @@ const size_t SYS_CAP = 32768;          // kişilik (~8,5 KB) + kişisel profil +
 const size_t BACKEND_CAP = 3072;       // arka modelin talimatı (tarih/saat + araç kuralları), PSRAM'de
 const int TOOLQ_N = 4;                 // aynı anda bekleyebilecek araç çağrısı
 const size_t TOOL_OUT_CAP = 1024;      // bir aracın modele dönen sonucu
-const size_t HANDLE_CAP = 2048;
-const uint32_t HANDLE_MAX_AGE_MS = 110UL * 60UL * 1000UL;   // devam anahtarı 2 saat geçerli
 
 // Satır tek parça yazılır (2.9.9): println iki ayrı yazma yapıyordu (yazı, sonra satır sonu); arada başka
 // görevin satırı girince kayıtta "ayar basamağı 0[durum] …" gibi iç içe satırlar çıkıyordu.
@@ -121,11 +120,9 @@ struct Link : ModelSink {
   }
   char *sysText = nullptr;
   char *backendBuf = nullptr;
-  char *handle = nullptr;
-  uint32_t handleAt = 0;
 
   volatile LinkState state = LINK_IDLE;
-  volatile bool netUp = false, verbose = true;
+  volatile bool netUp = false, verbose = false;   // verbose: ayrıntılı kayıt
   volatile bool reqWake = false, reqSleep = false, reqInterrupt = false, reqSay = false;
   char sayBuf[200] = "";
   char pendingText[200] = "";
@@ -134,33 +131,24 @@ struct Link : ModelSink {
   enum : uint8_t { PH_OPEN, PH_SETUP };
   uint8_t phase = PH_OPEN;
   int level = 0, attempts = 0;
-  bool usedHandle = false, setupOk = false, resuming = false;
+  bool setupOk = false, resuming = false;
   uint32_t setupDeadline = 0, retryAt = 0;
 
   // konuşma
-  bool genDone = true, turnDone = true, dropTurn = false, goAwayPending = false;
+  bool genDone = true, dropTurn = false;
   uint32_t micOpenAt = 0, idleDeadline = 0, quietDeadline = 0, armedAt = 0;
   uint32_t lastAudioAt = 0, lastTxAt = 0, thinkSince = 0, dropSince = 0, stableSince = 0;
-  // gecikme ölçümü: yerelde son ses, sunucunun "söz bitti" demesi, yazılı sorunun gidişi
-  uint32_t localSpeechAt = 0, vadEndAt = 0, askedAt = 0;
+  uint32_t konusmaBasAt = 0, novaSonAt = 0;     // konuşmanın başı (yenilemede korunur), Nova'nın son cevabı (2.9.40: ücret sınırı)
+  // gecikme ölçümü: yerelde son ses, yazılı sorunun gidişi
+  uint32_t localSpeechAt = 0, askedAt = 0;
   // Kısa kapanış (2.7.1): Nova'nın cevabı soruyla bitmediyse ve kullanıcı birkaç saniye konuşmazsa oturum kapanır.
   // shortDeadline 0 = kapalı; localLoudAt: mikrofonda son yüksek ses (konuşmaya başlamış olabilir, yazısı gelmedi)
   uint32_t shortDeadline = 0, localLoudAt = 0;
-  // Sunucunun zaman damgasıyla ölçüm: bu bağlantıda gönderilen ses çerçevesi sayısı ve
-  // "söz bitti" haberi geldiğinde sözün bitiminden bu yana geçen süre (-1: bilinmiyor)
-  uint32_t sessFrames = 0;
-  int32_t vadLagMs = -1;
   uint32_t turnAudioBytes = 0;
   int reconnects = 0;
 
   bool voiceOff = false;                // sunucu ses adını reddettiyse varsayılan sesle devam
-  bool heardSpeech = false, blocked = false;
-  int quietFrames = 0;
-  // Sunucu konuşmayı algıladığında haber verir (Gemini: voiceActivity, OpenAI: speech_started /
-  // speech_stopped). Bir kez görüldüyse "dinliyor /
-  // düşünüyor" ve uyku sayacı yalnızca ona bakar; yerel tahmin (tepe ölçümü) devre dışı kalır.
-  bool vadSeen = false, vadActive = false;
-
+  bool blocked = false;
   // Nova'nın yazısı sesle birlikte gelir ama ses gerçek zamandan hızlı iner;
   // ekrandaki yazı çalınan sese göre açılsın diye parçalar sıraya konur.
   struct Caption { uint32_t atMs; char text[92]; };
@@ -169,8 +157,7 @@ struct Link : ModelSink {
   int capHead = 0, capTail = 0;
 
   // sayaçlar
-  uint32_t turns = 0, sentFrames = 0, backpressure = 0, emptyMsgs = 0;
-  long tokens = 0;
+  uint32_t turns = 0, sentFrames = 0, backpressure = 0;
 
   // Serial'e tam cümle yazmak için biriktirilen yazı
   char (*lineBuf)[640] = nullptr;      // [2]: 0 = nova, 1 = sen; iki konuşanın yazısı ayrı birikir (PSRAM'de)
@@ -192,7 +179,8 @@ struct Link : ModelSink {
   uint32_t lowRateUntil = 0;           // kötü ağ kipi bu ana kadar sürer (2.9.8; 0 = yok)
   int lagRefreshes = 0;
   // Ön tampon bu oturumda uyarlanır: cevabın ortasında ses ağdan geç gelip hoparlör beklediyse büyütülür
-  int prebufMs = GPTLIVE_PREBUF_MS;
+  int prebufMs = GPTLIVE_PREBUF_MS, prebufTaban = GPTLIVE_PREBUF_MS;
+  int temizTur = 0;                    // son takılmadan beri takılmadan biten cevaplar
   uint32_t underrunSeen = 0;
   uint32_t speakAt = 0;                // bu cevabın ilk sesinin geldiği an
   uint32_t droppedSilentBytes = 0;     // model susarken gelen ve çalınmayan sessizlik
@@ -237,6 +225,8 @@ struct Link : ModelSink {
   sozkesme::SonSozler novaSoz;           // Nova'nın son kelimeleri (yankı koruması, 2.9.11)
   uint32_t yankilar = 0;                 // yankı yüzünden kesilmeyen üst üste söz
   bool ovYanki = false;                  // bu üst üste sözde yankı yazıldı mı
+  uint32_t ovBekleAt = 0;                // 2.9.37: söz onaya dönüşebilir, devamı bekleniyor (son parçanın anı; 0 = yok)
+  volatile bool kesmeModelde = GPTLIVE_KESME_MODELDE != 0;   // 2.9.37: susma kararı modelde (cihaz sesle kesmez)
   bool ovOnay = false;                   // bu üst üste sözde "onay sesi, kesilmedi" yazıldı mı (2.9.15)
   bool lateYazildi = false;              // bu turda "önceki sözün devamı" yazıldı mı (2.9.15)
   // Kapı izleme (2.9.15): Nova konuşurken modele ses giden kesintisiz aralık (çerçeve sayısı, tepe)
@@ -258,7 +248,13 @@ struct Link : ModelSink {
   uint32_t etiketSonAt = 0;
   uint32_t olaylar = 0;                  // kesme + yankı (teşhis kaydını o anda dondurmak için, nova_live.ino)
   size_t ovLen = 0;
-  bool duplexNow() const { return bargeIn && P->fullDuplex && h.echoActive && h.echoActive(); }
+  size_t ovYankiLen = 0;                 // ovText'in yankı çıkan baş kısmı: karar yalnızca ondan sonrasına bakar (2.9.39)
+  // Geri alınabilir kesme (2.9.39): 0 değilse Nova'nın sesi bu andan beri bekletiliyor (durum LINK_SPEAK kalır)
+  uint32_t tutAt = 0;
+  uint32_t tutGeri = 0;                  // bu oturumda geri alınan kesme
+  uint32_t yeniSesAt = 0;                // yazısız kesme geri alındıktan sonra gelen ses: yeni cevap olabilir (2.9.41)
+  uint32_t hizliYasakAt = 0;             // yazısız hızlı kesmenin geri alındığı an: GPTLIVE_HIZLI_YASAK_MS hızlı kesme yok (2.9.41)
+  bool duplexNow() const { return bargeIn && h.echoActive && h.echoActive(); }
 
   volatile bool wakeEnabled = true, reqWakeRearm = false, hold = false;
   Tasima *volatile reqTas = nullptr;
@@ -271,6 +267,7 @@ struct Link : ModelSink {
   char byeTail[112] = "";
   uint32_t byeFedAt = 0, byeAt = 0;
   bool byePending = false;
+  bool bitirmeSozu = false;   // 2.9.41: kullanıcının son sözünde bitirme isteği var (Nova'nın vedası ancak o zaman kapatır)
   // 2.9.36: son oturum vedayla kapandı ve kullanıcı o zamandan beri konuşmadı: yeni oturuma GPTLIVE_BYE_NOTE gider
   bool vedaliBitti = false;
   bool vedaNotuOff = false, usedVedaNotu = false;   // sunucu notu reddederse geçmiş notsuz gönderilir
@@ -279,6 +276,7 @@ struct Link : ModelSink {
   bool closing = false;                // kapanış onayı bekleniyor: gelen ses ve yazı yok sayılır
   // Ücret bağlı kalınan süreyle işler: oturum süresi ve açılıştan beri toplam
   uint32_t sessStartAt = 0;
+  uint32_t acilisAt = 0, kurulumAt = 0, baglantiMs = 0;   // açılış adımları (2.9.38, gecikme.h)
   bool sessOpen = false;
   bool sessUserSpoke = false;          // bu oturumda kullanıcıdan söz ya da yazılı soru geldi
   float bootSeconds = 0;
@@ -287,6 +285,10 @@ struct Link : ModelSink {
   Hist *hist = nullptr;
   int histN = 0;
   bool historyOff = false, usedHistory = false;
+  uint32_t sadeAt = 0;                 // ayar basamağının indiği an: SADE_SURE_MS sonra tam ayar yeniden denenir (2.9.39)
+  int kurulumKopma = 0;                // kurulum sürerken art arda kopan bağlantı
+  uint32_t netYokAt = 0;               // bağlanırken WiFi'nin yok olduğu an
+  uint32_t kapandiAt = 0;              // sunucu oturumu kendisi kapattı
   int usedHistoryN = 0;
 
   uint32_t now() { return h.nowMs(); }
@@ -322,6 +324,60 @@ struct Link : ModelSink {
     }
   }
   void dropCaptions() { capTail = capHead; }
+
+  // ---- Geri alınabilir kesme (2.9.39)
+  const char *kararMetni() const { return ovText + (ovText[ovYankiLen] == ' ' || !ovText[ovYankiLen] ? ovYankiLen : 0); }   // hepsi yankıysa boş
+  // Kesmeyi kesinleştirir: bekletilen ses atılır, dinlemeye geçilir. surer: model hâlâ konuşuyor, kalanı da atılsın.
+  void kes(uint32_t n, bool surer) {
+    if (tutAt) spkFlush(); else spkSoftFlush(BARGE_FADE_MS);
+    tutAt = 0;
+    atilaniAyir();
+    dropCaptions();
+    turnRefAt = turnFirstTextAt = turnFirstAudioAt = 0;
+    turnPlayLogged = false;
+    ovBekleAt = 0;
+    if (surer) { dropTurn = true; dropSince = n; }
+    genDone = true;
+    flushLine(false);
+    enterListen(false);
+  }
+  // Ses bekletilirken her adımda: model sustuysa kesme doğruydu; model sürdürüyor ve kullanıcı susuyorsa geri alınır.
+  void tutAdim(uint32_t n) {
+    uint32_t gecen = since(n, tutAt);
+    if (since(n, rxLoudAt) > GPTLIVE_END_GAP_MS) {
+      // 2.9.41: yazısı gelmemiş hızlı kesmede modelin susması kanıt değil: cümlesini zaten bitirmiş olabilir (28 Aralık:
+      // 144 ve 161 sn, son kelimeler atıldı). Hoparlör susup yankı bitince mikrofon da sessizse kesme geri alınır.
+      if (!kararMetni()[0] && spkBufferedMs() && (endsSentence(lineBuf[0]) || endsWithQuestion(lineBuf[0])) && gecen < GPTLIVE_TUT_EN_COK_MS) {
+        bool sesVar = localLoudAt && since(n, localLoudAt) <= 250;      // mikrofonda ses sürüyorsa yazısı beklenir
+        if (gecen >= GPTLIVE_TUT_YANKI_MS && !sesVar) tutSurdur(n, "söz gelmedi, model cümlesini bitirmişti");
+        return;
+      }
+      logLine("[kesme] model de sustu (%u ms): kesme kesinleşti", (unsigned)gecen);
+      reportOverlap();
+      kes(n, false);
+      return;
+    }
+    if (gecen > GPTLIVE_TUT_EN_COK_MS) {
+      logLine("[kesme] %u ms beklendi, sen hâlâ konuşuyorsun: kesme kesinleşti", (unsigned)gecen);
+      kes(n, true);
+      return;
+    }
+    bool susuyor = (!localLoudAt || since(n, localLoudAt) > 500) && (!lineAt[1] || since(n, lineAt[1]) > 600);
+    if (gecen >= GPTLIVE_GERI_AL_MS && susuyor) tutSurdur(n, "model konuşmayı sürdürdü");
+  }
+  void tutSurdur(uint32_t n, const char *neden) {
+    logLine("[kesme] geri alındı: %s, Nova %u ms sonra kaldığı yerden devam ediyor (söz: \"%s\")", neden,
+            (unsigned)since(n, tutAt), kararMetni());
+    if (!kararMetni()[0]) hizliYasakAt = n | 1;       // yankıyı söz sandı: bir süre yalnızca yazı keser (2.9.41)
+    tutAt = 0;
+    tutGeri++;
+    overlapAt = overlapLoudAt = 0;
+    ovBekleAt = 0;
+    userTurnOpen = false;
+    preSpeechUserText = false;
+    speakAt = n - GPTLIVE_BARGE_GUARD_MS - 1;       // yeni bir cevap değil: ilk an koruması yeniden başlamasın
+    spkResume();
+  }
 
   // Söz kesilince (2.9.15): sesi henüz çalınmamış altyazılar hiç duyulmadı. Bunlar Nova'nın satırından
   // ayrılır (satır, geçmiş ve notlar yalnızca duyulanı taşır) ve kayda ayrı yazılır.
@@ -375,7 +431,7 @@ struct Link : ModelSink {
     logLine("[kesme] kesme anına göre: modele ses gitmeye başladı %s, net söz %s, ilk yazı %s | bu sözün dökümü %s", a, b, c, d);
   }
   void kapiKapat() {
-    if (kapiCerceve >= 2)
+    if (kapiCerceve >= (verbose ? 2 : 6))         // normalde yalnızca ~0,5 sn'den uzunu
       logLine("[kapı] Nova konuşurken modele ses gitti: %u ms (tepe %d)", (unsigned)(kapiCerceve * MIC_FRAME_SAMPLES / 16), (int)kapiTepe);
     kapiCerceve = 0;
     kapiTepe = 0;
@@ -437,8 +493,16 @@ struct Link : ModelSink {
     }
     return w;
   }
+  static bool bitirmekIstiyor(const char *soz) {
+    static const char *const KOK[] = {NOVA_BYE_KOKLER};
+    static const char *const KELIME[] = {NOVA_BYE_KELIMELER};
+    for (const char *k : KOK) if (findPhrase(soz, k)) return true;
+    for (const char *k : KELIME) if (findWord(soz, k)) return true;
+    return false;
+  }
   // Kullanıcının sözünün yeni parçası geldi: son sözlerin sadeleştirilmiş halini güncelle, veda var mı bak.
-  void byeFeed(const char *text) {
+  // yanki: Nova'nın kendi sözü gibi duruyor; saklanır (gerçek sözün ilk parçası olabilir) ama tek başına karar verdirmez (2.9.40)
+  void byeFeed(const char *text, bool yanki) {
     uint32_t n = now();
     size_t len = strlen(byeTail);
     if (len && since(n, byeFedAt) > 6000) { byeTail[0] = 0; len = 0; }      // eski söz: yeni cümle
@@ -450,6 +514,8 @@ struct Link : ModelSink {
       byeTail[len++] = c;
       byeTail[len] = 0;
     }
+    if (yanki) return;
+    bitirmeSozu = bitirmekIstiyor(byeTail);
     static const char *const CMD[] = {HANGUP_COMMANDS};
     static const char *const BYE[] = {HANGUP_FAREWELLS};
     const char *hit = nullptr;
@@ -532,7 +598,7 @@ struct Link : ModelSink {
 
   // ---------------------------------------------------------------- konuşma geçmişi (GPT-Live)
   void histAdd(bool user, const char *text) {
-    if (!hist || !P->fullDuplex || !*text) return;
+    if (!hist || !*text) return;
     if (user) vedaliBitti = false;
     uint32_t n = now();
     const size_t cap = sizeof(hist[0].text);
@@ -633,14 +699,11 @@ struct Link : ModelSink {
       }
     }
     tas->kapat();
-    if (P->fullDuplex) accountSession(0, "kapandı (onay gelmedi)");
+    accountSession(0, "kapandı (onay gelmedi)");
   }
   void flushLines() { flushLine(true); flushLine(false); }
   void addLine(bool user, const char *text) {
-    // Yazılar sırayla gelen sağlayıcıda (Gemini) konuşan değişince öncekinin satırı basılır.
-    // İç içe gelen sağlayıcıda (GPT) her satır kendi bitişinde basılır: kullanıcınınki
-    // onUserTextDone ile, Nova'nınki cevap bitince.
-    if (!P->userTextAsync) flushLine(!user);
+    // İki konuşanın yazısı iç içe gelir: her satır kendi bitişinde basılır
     char *l = lineBuf[user ? 1 : 0];
     const size_t cap = sizeof(lineBuf[0]);
     if (!l[0]) while (*text == ' ') text++;         // parçalar boşlukla başlar: satır başında gereksiz
@@ -652,23 +715,15 @@ struct Link : ModelSink {
   }
 
   // ---------------------------------------------------------------- durum geçişleri
-  void toIdle() {
-    if (state != LINK_IDLE) testOlay(TO_KAPANDI);
-    flushLines();
-    dropCaptions();
-    closeSession();
-    state = LINK_IDLE;
-    reqWake = false;
-    reqSleep = false;
-    reqInterrupt = false;
+  // Bağlantıya ait her şey: hem uykuya geçerken hem bağlantı yenilenirken sıfırlanır (2.9.39). Eskiden yenilemede bir
+  // kısmı kalıyordu: arka model işi (oturum 25 yerine 60 sn açık kalıyordu), araç çağrısı, yarım kesme.
+  void baglantiSifirla() {
+    dropCaptions();                       // kopan cevabın çalınmamış altyazısı yeni cevabınkini bekletmesin (2.9.40)
+    if (tutAt) spkFlush();
+    tutAt = 0;
+    hizliYasakAt = 0;
     dropTurn = false;
-    goAwayPending = false;
-    pendingText[0] = 0;
-    pendingNote[0] = 0;
     toolN = 0;
-    byePending = false;
-    byeTail[0] = 0;
-    holdUntil = 0;
     spkQuiet = false;
     userTurnOpen = false;
     inUserBracket = false;
@@ -676,10 +731,32 @@ struct Link : ModelSink {
     reqVoiceCut = false;
     reqFastCut = false;
     fastCutMs = 0;
+    ovBekleAt = 0;
+    ovLen = ovYankiLen = 0;
+    ovText[0] = 0;
     preSpeechUserText = false;
     overlapAt = overlapLoudAt = 0;
     turnRefAt = turnFirstTextAt = turnFirstAudioAt = 0;
     turnPlayLogged = false;
+    kapandiAt = 0;
+  }
+
+  void toIdle() {
+    if (state != LINK_IDLE) testOlay(TO_KAPANDI);
+    flushLines();
+    dropCaptions();
+    closeSession();
+    state = LINK_IDLE;
+    onBirak();
+    reqWake = false;
+    reqSleep = false;
+    reqInterrupt = false;
+    baglantiSifirla();
+    pendingText[0] = 0;
+    pendingNote[0] = 0;
+    byePending = bitirmeSozu = false;
+    byeTail[0] = 0;
+    holdUntil = 0;
     if (h.echoCancel) h.echoCancel(false);   // yankı silme yalnızca oturumda (iç RAM uyandırma motoruna kalsın)
     spkSetBoostDb(SPK_BOOST_DB);          // açılış sesi ve testler varsayılan kazançla çalar
     wakeArmAt = now() + WAKE_HOLDOFF_MS;  // Nova'nın son sözünün yankısı sönsün
@@ -695,17 +772,53 @@ struct Link : ModelSink {
   }
 
   void beginConnect(bool resume) {
+    // 2.9.40: ön kayıt giderken kopan bağlantı. Söz yenisine baştan gider (halkadaki gönderilmiş çerçeveler hâlâ duruyor);
+    // Nova cevaba başladıysa yalnız kalanı.
+    const bool onSurer = resume && onBosalt && micOk && !testNow();
+    const int onGeri = state == LINK_SPEAK ? 0 : onCikan < ON_N - onSay ? onCikan : ON_N - onSay;
     attempts = 0;
     phase = PH_OPEN;
     retryAt = now();
+    acilisAt = retryAt;
     resuming = resume;
     state = LINK_CONNECTING;
     tas->rttSifirla();                    // önceki bağlantının ölçümü yeni bağlantıyı yenilemesin
     lagSince = 0;
     micDropBase = micDropCount();
-    turnRefAt = turnFirstTextAt = turnFirstAudioAt = 0;
-    turnPlayLogged = false;
+    baglantiSifirla();
+    kurulumKopma = 0;
+    netYokAt = 0;
+    // Sade ayara bir ağ kopması ya da geçici bir sunucu hatası yüzünden inilmiş olabilir: bir süre sonra tam ayar denenir.
+    // Test kipinde her yol tam ayarla başlar (22 Aralık: G.711 reddinden sonra Opus basamak 3'te ölçülmüştü).
+    if (!resume && (testNow() || (sadeAt && since(now(), sadeAt) > SADE_SURE_MS))) {
+      if (level || historyOff || vedaNotuOff) tagLine("tam ayar yeniden deneniyor");
+      level = 0;
+      historyOff = vedaNotuOff = false;
+      sadeAt = 0;
+    }
+    if (onSurer) {
+      onBas = (onBas - onGeri + ON_N) % ON_N;
+      onSay += onGeri;
+      onBosalt = false;
+    } else {
+      onBirak();
+    }
+    // Ön kayıt: sesle/düğmeyle uyanınca. Yazılı soru ve bildirimde ilk söz zaten belli; test kipinde mikrofon yok.
+    if (!resume && ON_KAYIT_MS > 0 && onBuf && micOk && !pendingText[0] && !pendingNote[0] && !testNow()) {
+      onTopla = true;
+      micDerinKuyruk(true);
+      // Uyanma sesi: "seni duydum, konuşabilirsin". Yankısı mikrofona da girer: o kadar çerçeve söz sayılmaz.
+      uint32_t ms = h.wakeChime ? h.wakeChime() : 0;
+      int c = ms ? (int)((ms + ON_KAYIT_SES_PAY_MS + CERCEVE_MS - 1) / CERCEVE_MS) : 0;
+      onSayma = c > ON_KAYIT_KUYRUK ? c : ON_KAYIT_KUYRUK;
+    } else if (resume && ON_KAYIT_MS > 0 && onBuf && micOk && !testNow()) {
+      // 2.9.39: bağlantı yenilenirken söylenen de kaybolmasın. Kuyrukta gönderilememiş söz de olabilir.
+      onTopla = true;
+      micDerinKuyruk(true);
+      onSayma = 0;
+    }
     if (!resume) {
+      konusmaBasAt = novaSonAt = now();
       uiClearText(); reconnects = 0; micWarned = false; lagRefreshes = 0; lagRefreshAt = 0;
       outSilenceRms = GPTLIVE_OUT_SILENCE_RMS;   // 2.9.9: yükseltilen sessizlik eşiği yeni oturumda sıfırlanır (D5)
       // Yeni oturum: kötü ağ kipi süresi dolduysa ses yeniden tam kaliteye döner
@@ -735,7 +848,7 @@ struct Link : ModelSink {
       logLine("[sen]  (yazılı) %s", pendingText);
       sessUserSpoke = true;
       uiText("user", pendingText, true);
-      lastTxAt = askedAt = now();
+      lastTxAt = askedAt = novaSonAt = now();
       armIdle(askedAt);
     }
     pendingText[0] = 0;
@@ -746,7 +859,8 @@ struct Link : ModelSink {
     if (!pendingNote[0] || !tas->acik()) return;
     if (!P->buildNote) { pendingNote[0] = 0; return; }
     size_t len = P->buildNote(tas->txTampon(), tas->txKap(), pendingNote);
-    if (len && tas->olayGonder(len)) {
+    if (len && !tas->olayGonder(len)) return;     // gitmedi: not durur, yenilenen bağlantıda gider (2.9.40)
+    if (len) {
       logLine("[bildirim] %s", pendingNote);
       sessUserSpoke = true;               // cihazın açtığı oturum: yanlış uyanma sayılmasın
       lastTxAt = now();
@@ -822,43 +936,30 @@ struct Link : ModelSink {
     uint32_t n = now();
     kapiKapat();
     state = LINK_LISTEN;
-    // GPT-Live'da buraya gelindiğinde hoparlör zaten bir süredir susmuştur (bitiş, ses akışının
-    // durmasından anlaşılır); ek bekleme kısa tutulur.
-    micOpenAt = n + (afterSpeech ? (P->fullDuplex ? GPTLIVE_POST_SPEECH_GUARD_MS : LINK_POST_SPEECH_GUARD_MS) : 0);
+    // Buraya gelindiğinde hoparlör zaten bir süredir susmuştur (bitiş, ses akışının durmasından anlaşılır)
+    micOpenAt = n + (afterSpeech ? GPTLIVE_POST_SPEECH_GUARD_MS : 0);
     armIdle(n);
-    heardSpeech = false;
-    quietFrames = 0;
-    vadActive = false;
     sendPendingText();
   }
 
-  // "Düşünüyor"dan cevap gelmeden geri dönüş: yalnızca ekran değişir, sayaçlara dokunulmaz.
-  void backToListen() {
-    state = LINK_LISTEN;
-    heardSpeech = false;
-    quietFrames = 0;
-  }
-
-  void logFirstAudio(uint32_t n) {
-    if (vadEndAt && vadLagMs >= 0) {
-      uint32_t model = since(n, vadEndAt);
-      char local[40] = "";
-      if (localSpeechAt) snprintf(local, sizeof(local), " | yerel ölçüm ~%u ms", (unsigned)since(n, localSpeechAt));
-      tagLine("<- ilk ses: sözün bitiminden %u ms sonra (%s'nin kararı %u ms + cevap %u ms)%s",
-              (unsigned)(vadLagMs + model), P->label, (unsigned)vadLagMs, (unsigned)model, local);
-    } else if (vadEndAt) {
-      uint32_t model = since(n, vadEndAt);
-      uint32_t total = localSpeechAt ? since(n, localSpeechAt) : 0;
-      if (total > model)
-        tagLine("<- ilk ses: sen sustuktan ~%u ms sonra (%s sözün bittiğine %u ms'de karar verdi, cevap ondan %u ms sonra geldi)",
-                (unsigned)total, P->label, (unsigned)(total - model), (unsigned)model);
-      else
-        tagLine("<- ilk ses: %s \"söz bitti\" dedikten %u ms sonra", P->label, (unsigned)model);
-    } else if (askedAt) {
-      tagLine("<- ilk ses: yazılı sorudan %u ms sonra", (unsigned)since(n, askedAt));
-    } else if (localSpeechAt) {
-      tagLine("<- ilk ses: son sesten ~%u ms sonra", (unsigned)since(n, localSpeechAt));
+  // Cevabın gecikme kırılımı: son sesten yazıya, sese, hoparlöre
+  void akisSatiri(uint32_t n, bool kesintisiz) {
+    if (turnRefAt)                        // 2.9.38: panelin "Hız" sekmesi
+      gecikme::cevap(n, turnFirstTextAt ? since(turnFirstTextAt, turnRefAt) : 0, since(turnFirstAudioAt, turnRefAt), since(n, turnRefAt));
+    char on[48], yazi[40] = "", ek[32] = "";
+    if (kesintisiz) snprintf(on, sizeof(on), "0 ms, kesintisiz devam");
+    else snprintf(on, sizeof(on), "%u ms", (unsigned)since(n, turnFirstAudioAt));
+    if (!turnRefAt) {
+      logLine("[akış] cevap #%u: ilk sesten hoparlöre %u ms (ön tampon %s)", (unsigned)(turns + 1),
+              (unsigned)since(n, turnFirstAudioAt), on);
+      return;
     }
+    if (turnFirstTextAt) {
+      snprintf(yazi, sizeof(yazi), "ilk yazı %u ms, ", (unsigned)since(turnFirstTextAt, turnRefAt));
+      snprintf(ek, sizeof(ek), ", yazı->ses %+ld ms", (long)(int32_t)(turnFirstAudioAt - turnFirstTextAt));
+    }
+    logLine("[akış] cevap #%u: son sesten %silk ses %u ms, hoparlör %u ms (ön tampon %s%s)", (unsigned)(turns + 1), yazi,
+            (unsigned)since(turnFirstAudioAt, turnRefAt), (unsigned)since(n, turnRefAt), on, ek);
   }
 
   void enterSpeak() {
@@ -867,14 +968,10 @@ struct Link : ModelSink {
     if (!turnRefAt) turnRefAt = askedAt ? askedAt : localSpeechAt;
     turnFirstAudioAt = n;
     turnPlayLogged = false;
-    if (verbose) logFirstAudio(n);
-    localSpeechAt = vadEndAt = askedAt = 0;
-    vadLagMs = -1;
-    vadActive = false;
+    localSpeechAt = askedAt = 0;
     state = LINK_SPEAK;
     netEnCok = 0;
     genDone = false;
-    turnDone = false;
     turnAudioBytes = 0;
     tailSilentBytes = 0;
     spkQuiet = false;
@@ -886,31 +983,19 @@ struct Link : ModelSink {
     underrunSeen = speakUnderruns;
     turnMaxGap = 0;
     speakAt = n;
+    yeniSesAt = 0;
     lastAudioAt = n;
     overlapAt = overlapLoudAt = 0;
     preSpeechUserText = lineAt[1] && since(n, lineAt[1]) < 1500;
-    if (P->fullDuplex && (!lineAt[1] || since(n, lineAt[1]) > 800)) flushLine(true);   // devam eden sözü ("Sel"+"am") ortadan bölme
+    if (!lineAt[1] || since(n, lineAt[1]) > 800) flushLine(true);   // devam eden sözü ("Sel"+"am") ortadan bölme
     bool alreadyPlaying = audioIsPlaying();
     audioTakePlayStart();                 // önceki turdan kalan olayları temizle
     audioTakePlayEnd();
-    if (alreadyPlaying && P->fullDuplex) {
+    if (alreadyPlaying) {
       turnPlayLogged = true;
       testOlay(TO_HOPARLOR);
-      if (verbose) {
-        if (turnRefAt && turnFirstTextAt)
-          logLine("[akış] cevap #%u: son sesten ilk yazı %u ms, ilk ses %u ms, hoparlör %u ms (ön tampon 0 ms, kesintisiz devam, yazı->ses %+ld ms)",
-                  (unsigned)(turns + 1), (unsigned)since(turnFirstTextAt, turnRefAt), (unsigned)since(turnFirstAudioAt, turnRefAt),
-                  (unsigned)since(n, turnRefAt), (long)(int32_t)(turnFirstAudioAt - turnFirstTextAt));
-        else if (turnRefAt)
-          logLine("[akış] cevap #%u: son sesten ilk ses %u ms, hoparlör %u ms (ön tampon 0 ms, kesintisiz devam)",
-                  (unsigned)(turns + 1), (unsigned)since(turnFirstAudioAt, turnRefAt), (unsigned)since(n, turnRefAt));
-        else
-          logLine("[akış] cevap #%u: ilk sesten hoparlöre 0 ms (ön tampon 0 ms, kesintisiz devam)", (unsigned)(turns + 1));
-      }
+      akisSatiri(n, true);
     }
-    // Mikrofon kapanıyor: sağlayıcı bunun için bir mesaj istiyorsa gönder (Gemini: audioStreamEnd)
-    size_t len = P->buildMicPause(tas->txTampon(), tas->txKap());
-    if (len) tas->olayGonder(len);
     lastTxAt = n;
   }
 
@@ -926,31 +1011,32 @@ struct Link : ModelSink {
   }
 
   void finishSpeak() {
+    novaSonAt = now();
     reportOverlap();
     turns++;
     reconnects = 0;
     showCaptions(true);
     {
       uint32_t gaps = spkUnderrunCount() - speakUnderruns;
-      testOlay(TO_CEVAP_BITTI, gaps > 1 ? gaps - 1 : 0);   // takılma: "[nova] cevap bitti ... N duraklama" ile aynı sayı
+      testOlay(TO_CEVAP_BITTI, gaps);   // takılma: "[nova] cevap bitti ... N duraklama" ile aynı sayı
     }
     bool novaBye = !testNow() && !byePending && novaSaidBye(lineBuf[0]);
     // yazısı yoksa bilinmez; cümle yarım kaldıysa (ses takıldı) cevap sürüyor olabilir: ikisinde de kısa kapanış yok
     bool sorusuz = lineBuf[0][0] && !endsWithQuestion(lineBuf[0]) && endsSentence(lineBuf[0]);
-    if (!P->userTextAsync) flushLine(true);       // GPT'de kullanıcının satırı kendi yazısı bitince basılır
     flushLine(false);
-    if (verbose) {
-      // Ses gerçek zamanlı akan sağlayıcıda hoparlörün boşta kaldığı anlar sayılır: cümle arasındaki
-      // doğal duraklama da, ağ gecikmesi de buraya düşer (ayırt edilemez). Kısa cevapta sayı yüksekse
-      // ses takılıyordur: GPTLIVE_PREBUF_MS büyütülür.
+    {
+      // "X sn'de geldi": sesle aynıysa sunucu gerçek zamanlı yolluyor, çok kısaysa önden yığıyor. Duraklama: hoparlörün
+      // boşta kaldığı anlar (cümle arasındaki doğal duraklama da, ağ gecikmesi de buraya düşer).
       uint32_t gaps = spkUnderrunCount() - speakUnderruns;
-      if (P->fullDuplex)
-        // "X sn'de geldi": sesle aynıysa sunucu gerçek zamanlı yolluyor, çok kısaysa önden yığıyor
-        logLine("[nova]  cevap bitti: %.1f sn ses (%.1f sn'de geldi), akışta %u duraklama, en uzun ağ boşluğu %u ms",
-                turnAudioBytes / (2.0f * SPK_RATE), since(lastAudioAt, speakAt) / 1000.0f, (unsigned)(gaps > 1 ? gaps - 1 : 0),
-                (unsigned)turnMaxGap);
-      else
-        logLine("[nova]  cevap bitti: %.1f sn ses", turnAudioBytes / (2.0f * SPK_RATE));
+      logLine("[nova]  cevap bitti: %.1f sn ses (%.1f sn'de geldi), akışta %u duraklama, en uzun ağ boşluğu %u ms",
+              turnAudioBytes / (2.0f * SPK_RATE), since(lastAudioAt, speakAt) / 1000.0f, (unsigned)gaps,
+              (unsigned)turnMaxGap);
+    }
+    // 2.9.37: ağ düzeldiyse ön tampon geri küçülür (eskiden bir kez takılınca oturum boyunca büyük kalıyordu)
+    if (prebufMs > prebufTaban && ++temizTur >= GPTLIVE_PREBUF_IYI_TUR) {
+      temizTur = 0;
+      prebufMs = prebufMs - 75 < prebufTaban ? prebufTaban : prebufMs - 75;
+      spkSetPrebufMs(prebufMs);
     }
     bool wasQuiet = spkQuiet;
     spkQuiet = false;
@@ -958,15 +1044,21 @@ struct Link : ModelSink {
     turnRefAt = turnFirstTextAt = turnFirstAudioAt = 0;
     turnPlayLogged = false;
     if (byePending) { byeClose(); return; }       // kullanıcı vedalaşmıştı: Nova'nın cevabı da bitti
-    if (novaBye) {                                // kullanıcının sözü listede yoktu ama Nova vedalaştı
+    if (novaBye && bitirmeSozu) {                 // kullanıcının sözü HANGUP listesinde yoktu ama ikisi de bitirdi
       logLine("[bağ] Nova vedalaştı (\"görüşürüz\"): oturum kapanıyor");
       byeClose();
       return;
     }
+    if (novaBye) {                                // 2.9.41: kullanıcı bitirmek istemedi: açık kal, dinle
+      logLine("[bağ] Nova \"görüşürüz\" dedi ama sen vedalaşmadın: oturum açık kalıyor");
+      flushLine(true);                            // bekleyen kullanıcı satırı sonradan yazılıp işareti düşürmesin
+      vedaliBitti = true;                         // geçmiş vedayla bitiyor; kullanıcı konuşunca düşer (histAdd)
+    }
     byeTail[0] = 0;                               // yeni söz, yeni cümle
     // GPT-Live'da buraya gelindiğinde mikrofon zaten açıktır (hoparlör susalı beri): yeniden bekletilmez.
     enterListen(!wasQuiet);
-    if (LINK_SHORT_CLOSE_MS > 0 && P->fullDuplex && sorusuz && !holding(now())) shortDeadline = now() + LINK_SHORT_CLOSE_MS;
+    if (LINK_SHORT_CLOSE_MS > 0 && (sorusuz || novaBye) && !holding(now()))
+      shortDeadline = now() + (novaBye ? LINK_VEDA_KAPANIS_MS : LINK_SHORT_CLOSE_MS);
   }
 
   // Hoparlör sustu: mikrofonu aç ama cevabı hemen bitmiş sayma (GPT-Live cümle aralarında duraklar).
@@ -983,64 +1075,75 @@ struct Link : ModelSink {
 
   void onAudio(const uint8_t *pcm, size_t bytes) override {
     if (closing || state == LINK_IDLE || state == LINK_CONNECTING) return;
-    if (P->fullDuplex) {
-      // Bu sağlayıcı cevabın bittiğini bildirmez ve akışta sessizlik de taşıyabilir: parçanın
-      // seviyesine (RMS) bakılır. Sessiz parça konuşmayı başlatmaz, sürdürmez.
-      uint64_t sq = 0;
-      for (size_t i = 0; i + 1 < bytes; i += 2) {
-        int32_t v = (int16_t)(pcm[i] | (pcm[i + 1] << 8));
-        sq += (uint64_t)(v * v);
-      }
-      uint32_t rms = bytes >= 2 ? (uint32_t)sqrtf((float)(sq / (bytes / 2))) : 0;
-      uint32_t t = now();
-      uint32_t rxGap = rxPrevAt ? since(t, rxPrevAt) : 0;
-      rxPrevAt = t;
-      if (state == LINK_SPEAK && rxGap > turnMaxGap) turnMaxGap = rxGap;
-      if (since(t, winAt) > 1500) { winPrevMax = winMax; winMax = 0; winAt = t; }
-      if (rms > winMax) winMax = rms;
-      if (rms < outSilenceRms) {
-        if (rms > silentMaxRms) silentMaxRms = rms;
-        if (dropTurn || state != LINK_SPEAK || genDone) { droppedSilentBytes += (uint32_t)bytes; return; }
-        spkWrite(pcm, bytes);             // konuşmanın içindeki duraklama: ritim bozulmasın diye çalınır
-        turnAudioBytes += (uint32_t)bytes;
-        tailSilentBytes += (uint32_t)bytes;
-        return;
-      }
-      uint32_t prevLoudAt = rxLoudAt;
-      rxLoudAt = now();
-      // Üst üste sözden sonra akış kesintisiz sürüyorsa model hâlâ aynı cümlede; 600 ms'lik boşluktan
-      // sonra gelen ses yeni bir cevaptır ("dinliyorum" gibi), ölçüme katılmaz.
-      if (overlapAt) {
-        if (prevLoudAt && since(rxLoudAt, prevLoudAt) < 600) overlapLoudAt = rxLoudAt;
-        else reportOverlap();
-      }
-      if (dropTurn) return;
-      // Cevap sürerken hoparlörün tamponu boşalmış ve ses şimdi geliyor. İki sebep ayrılır:
-      //  - akışta uzun boşluk var: ses ağdan geç geldi (sunucu ya da internet yolu). Bu oturumun kalanında
-      //    daha çok biriktirilir; takılma azalır, ilk ses biraz gecikir.
-      //  - akış sürüyordu (sessiz parçalar geliyordu): model cümlenin ortasında duraksadı. Ön tampon büyütülmez;
-      //    büyütmek takılmayı çözmez, her cevabın başını geciktirir (2.8.0'da öyle oluyordu).
-      uint32_t ur = spkUnderrunCount();
-      if (state == LINK_SPEAK && ur != underrunSeen) {
-        underrunSeen = ur;
-        if (rxGap >= GPTLIVE_NET_GAP_MS) {
-          netLate++;
-          if (prebufMs < GPTLIVE_PREBUF_MAX_MS) {
-            prebufMs = prebufMs + 150 > GPTLIVE_PREBUF_MAX_MS ? GPTLIVE_PREBUF_MAX_MS : prebufMs + 150;
-            spkSetPrebufMs(prebufMs);
-          }
-          logLine("[ses] ses geç geldi (akışta %u ms boşluk, son ping %u ms), hoparlör bekledi; bu oturumda ön tampon %d ms",
-                  (unsigned)rxGap, (unsigned)tas->sayac().rttSon, prebufMs);
-        } else {
-          modelPauses++;
-          if (verbose) logLine("[ses] Nova cümlenin ortasında duraksadı (akış sürüyordu, ağ değil); ön tampon %d ms kaldı", prebufMs);
-        }
-      }
-      if (state == LINK_SPEAK && genDone) genDone = turnDone = false;      // bitti sanılmıştı, konuşma sürüyor
-      spkQuiet = false;                                                     // duraklama bitti: mikrofon kapanır
-      userCutPause = false;
-      tailSilentBytes = 0;
+    // Bu sağlayıcı cevabın bittiğini bildirmez ve akışta sessizlik de taşıyabilir: parçanın
+    // seviyesine (RMS) bakılır. Sessiz parça konuşmayı başlatmaz, sürdürmez.
+    uint64_t sq = 0;
+    for (size_t i = 0; i + 1 < bytes; i += 2) {
+      int32_t v = (int16_t)(pcm[i] | (pcm[i + 1] << 8));
+      sq += (uint64_t)(v * v);
     }
+    uint32_t rms = bytes >= 2 ? (uint32_t)sqrtf((float)(sq / (bytes / 2))) : 0;
+    uint32_t t = now();
+    uint32_t rxGap = rxPrevAt ? since(t, rxPrevAt) : 0;
+    rxPrevAt = t;
+    if (state == LINK_SPEAK && rxGap > turnMaxGap) turnMaxGap = rxGap;
+    if (since(t, winAt) > 1500) { winPrevMax = winMax; winMax = 0; winAt = t; }
+    if (rms > winMax) winMax = rms;
+    if (rms < outSilenceRms) {
+      if (rms > silentMaxRms) silentMaxRms = rms;
+      // Bekletirken model sustuysa sessizliği de yazılmaz: geri alınınca sıradaki cevabı geciktirirdi (2.9.41)
+      if (dropTurn || state != LINK_SPEAK || genDone || (tutAt && since(t, rxLoudAt) > GPTLIVE_END_GAP_MS)) { droppedSilentBytes += (uint32_t)bytes; return; }
+      spkWrite(pcm, bytes);             // konuşmanın içindeki duraklama: ritim bozulmasın diye çalınır
+      turnAudioBytes += (uint32_t)bytes;
+      tailSilentBytes += (uint32_t)bytes;
+      return;
+    }
+    uint32_t prevLoudAt = rxLoudAt;
+    rxLoudAt = now();
+    // Üst üste sözden sonra akış kesintisiz sürüyorsa model hâlâ aynı cümlede; 600 ms'lik boşluktan
+    // sonra gelen ses yeni bir cevaptır ("dinliyorum" gibi), ölçüme katılmaz.
+    if (overlapAt) {
+      if (prevLoudAt && since(rxLoudAt, prevLoudAt) < 600) overlapLoudAt = rxLoudAt;
+      else reportOverlap();
+    }
+    if (dropTurn) return;
+    // Ses bekletilirken akış durup yeniden başladıysa bu yeni bir cevaptır: bekletilen eskisi atılır
+    if (tutAt && prevLoudAt && since(rxLoudAt, prevLoudAt) > GPTLIVE_END_GAP_MS) {
+      logLine("[kesme] model yeni bir cevaba geçti: kesme kesinleşti");
+      kes(t, false);
+      reqVoiceCut = reqFastCut = false;   // aynı adımda gelen yazı eski cevap içindi: yeni cevabı kesmesin (2.9.41)
+    }
+    // Cevap sürerken hoparlörün tamponu boşalmış ve ses şimdi geliyor. İki sebep ayrılır:
+    //  - akışta uzun boşluk var: ses ağdan geç geldi (sunucu ya da internet yolu). Bu oturumun kalanında
+    //    daha çok biriktirilir; takılma azalır, ilk ses biraz gecikir.
+    //  - akış sürüyordu (sessiz parçalar geliyordu): model cümlenin ortasında duraksadı. Ön tampon büyütülmez;
+    //    büyütmek takılmayı çözmez, her cevabın başını geciktirir (2.8.0'da öyle oluyordu).
+    uint32_t ur = spkUnderrunCount();
+    if (state == LINK_SPEAK && ur != underrunSeen) {
+      underrunSeen = ur;
+      if (rxGap >= GPTLIVE_NET_GAP_MS) {
+        netLate++;
+        temizTur = 0;
+        // 2.9.37: 1-2 sn'lik kopuşu hiçbir tampon örtmez; onda büyütmek yalnızca sonraki cevapları geciktiriyordu
+        // Test kipinde ön tampon sabit: büyürse ilk_ses_ms koşula değil cümlenin sırasına bağlı kalır (2.9.40)
+        if (prebufMs < GPTLIVE_PREBUF_MAX_MS && rxGap <= GPTLIVE_PREBUF_MAX_MS + 100 && !testNow()) {
+          prebufMs = prebufMs + 150 > GPTLIVE_PREBUF_MAX_MS ? GPTLIVE_PREBUF_MAX_MS : prebufMs + 150;
+          spkSetPrebufMs(prebufMs);
+        }
+        logLine("[ses] ses geç geldi (akışta %u ms boşluk, son ping %u ms), hoparlör bekledi; bu oturumda ön tampon %d ms",
+                (unsigned)rxGap, (unsigned)tas->sayac().rttSon, prebufMs);
+      } else {
+        modelPauses++;
+        logLine("[ses] Nova cümlenin ortasında duraksadı (akış sürüyordu, ağ değil); ön tampon %d ms kaldı", prebufMs);
+      }
+    }
+    if (state == LINK_SPEAK && genDone) {
+      genDone = false;                                                    // bitti sanılmıştı, konuşma sürüyor
+      if (hizliYasakAt && since(t, hizliYasakAt) < 5000) yeniSesAt = t | 1;
+    }
+    spkQuiet = false;                                                     // duraklama bitti: mikrofon kapanır
+    userCutPause = false;
+    tailSilentBytes = 0;
     if (dropTurn) return;
     if (state != LINK_SPEAK) enterSpeak();
     spkWrite(pcm, bytes);
@@ -1077,7 +1180,17 @@ struct Link : ModelSink {
           hasWord = true;
       }
       clean[co] = 0;
-      if (!hasWord) return;
+      if (!hasWord) {                     // boşluk ya da noktalama: konuşma sayılmaz, ama kelimeler bitişmesin (22 Aralık dökümleri: "satansatıcı")
+        if (co && lineBuf[1][0]) {
+          addLine(true, clean);
+          uiText("user", clean, false);
+          size_t b = strlen(byeTail);
+          if (clean[0] == ' ' && b && b + 1 < sizeof(byeTail) && byeTail[b - 1] != ' ') memcpy(byeTail + b, " ", 2);
+          if (ovLen && clean[0] == ' ' && ovLen + 1 < sizeof(ovText)) { memcpy(ovText + ovLen, " ", 2); ovLen++; }
+        }
+        testOlay(TO_YAZI, 0, clean);
+        return;
+      }
       // 2.9.19: döküm gecikmesi (sessizlikten sonraki ilk yüksek çerçeveden ilk kelimeye)
       if (yaziBekliyor && sesBasAt) {
         yaziBekliyor = false;
@@ -1088,58 +1201,60 @@ struct Link : ModelSink {
         }
       }
       lineAt[1] = n;
-      if (P->fullDuplex) {
-        // Duraklamada kullanıcı konuştu: Nova'nın cevabı burada bitmiş sayılır (ana döngü bitirir;
-        // buradan oturum kapatılamaz, sunucu mesajı işlenirken çağrılıyoruz).
-        if (state == LINK_SPEAK && spkQuiet) userCutPause = true;
-        // Cevabın ilk anlarında gelen yazı ya da konuşma başlamadan önceki sözün kesintisiz devamı
-        // önceki sözün geç gelen parçasıdır: Nova'yı kesmez.
-        bool lateTail = state == LINK_SPEAK && (since(n, speakAt) <= GPTLIVE_BARGE_GUARD_MS ||
-                        (preSpeechUserText && prevUserAt && since(n, prevUserAt) < 1200));
-        if (state != LINK_SPEAK || lateTail) preSpeechUserText = true;
-        else preSpeechUserText = false;
-        if (state == LINK_SPEAK && !spkQuiet && duplexNow() && lateTail && !lateYazildi) {
-          lateYazildi = true;
-          logLine("[nova]  söz Nova'nın cevabının ilk anlarında geldi, önceki sözün devamı sayıldı (kesilmez): \"%s\"", clean);
-        }
-        // Araya girme: Nova konuşurken kullanıcının yeni sözü geldi (yankı silinmiş mikrofondan).
-        // 2.9.7 (GPTLIVE_DEVICE_CUT 2): onay sesi kesmez, gerçek söz keser. 0: hiç kesme (2.9.6), 1: her söz (2.9.5).
-        if (state == LINK_SPEAK && !spkQuiet && duplexNow() && !lateTail) {
-          if (!overlapAt) {
-            overlapAt = n;
-            overlapLoudAt = 0;
-            overlaps++;
-            ovLen = 0;
-            ovText[0] = 0;
-            ovYanki = false;
-            ovOnay = false;
-            if (verbose) logLine("[nova]  Nova konuşurken söz geldi (tamponda %u ms ses var)", (unsigned)spkBufferedMs());
-          }
-          size_t cl = strlen(clean);
-          if (ovLen + cl + 1 < sizeof(ovText)) {
-            memcpy(ovText + ovLen, clean, cl + 1);
-            ovLen += cl;
-          }
-          // 2.9.11: Nova'nın kendi sözünün yankısı kesmez (sozkesme.h SonSozler)
-          bool yanki = GPTLIVE_YANKI_PENCERE_MS > 0 && novaSoz.yankiMi(ovText, n, GPTLIVE_YANKI_PENCERE_MS);
-          if (yanki && !ovYanki) {
-            ovYanki = true;
-            yankilar++;
-            olaylar++;
-            logLine("[nova]  kendi sesi yazıya döküldü (yankı): \"%s\"; Nova'nın sözü kesilmedi", ovText);
-          }
-          bool gercek = sozkesme::gercekSoz(ovText);
-          if (!yanki && (GPTLIVE_DEVICE_CUT == 1 || (GPTLIVE_DEVICE_CUT == 2 && gercek))) reqVoiceCut = true;
-          else if (!yanki && GPTLIVE_DEVICE_CUT == 2 && !gercek && !ovOnay) {
-            ovOnay = true;
-            logLine("[nova]  onay sesi, Nova'nın sözü kesilmedi: \"%s\"", ovText);
-          }
-        }
-        if (state == LINK_THINK) state = LINK_LISTEN;
-        if (state != LINK_SPEAK || !lateTail) userTurnOpen = true;
+      // Duraklamada kullanıcı konuştu: Nova'nın cevabı burada bitmiş sayılır (ana döngü bitirir;
+      // buradan oturum kapatılamaz, sunucu mesajı işlenirken çağrılıyoruz).
+      if (state == LINK_SPEAK && spkQuiet) userCutPause = true;
+      // Cevabın ilk anlarında gelen yazı ya da konuşma başlamadan önceki sözün kesintisiz devamı
+      // önceki sözün geç gelen parçasıdır: Nova'yı kesmez.
+      bool lateTail = state == LINK_SPEAK && (since(n, speakAt) <= GPTLIVE_BARGE_GUARD_MS ||
+                      (preSpeechUserText && prevUserAt && since(n, prevUserAt) < 1200) ||
+                      // 2.9.41: yazısız kesme geri alındı, sonra yeni cevap başladı; mikrofondaki ses ondan önceydi: geç gelen yazı
+                      (yeniSesAt && since(n, yeniSesAt) <= GPTLIVE_BARGE_GUARD_MS && (!localLoudAt || (int32_t)(localLoudAt - yeniSesAt) < 0)));
+      if (lateTail && hizliYasakAt && since(n, hizliYasakAt) < 5000 && !novaSoz.yankiMi(clean, n, GPTLIVE_YANKI_PENCERE_MS)) hizliYasakAt = 0;
+      if (state != LINK_SPEAK || lateTail) preSpeechUserText = true;
+      else preSpeechUserText = false;
+      if (state == LINK_SPEAK && !spkQuiet && duplexNow() && lateTail && !lateYazildi) {
+        lateYazildi = true;
+        logLine("[nova]  söz Nova'nın cevabının ilk anlarında geldi, önceki sözün devamı sayıldı (kesilmez): \"%s\"", clean);
       }
+      bool yanki = false;
+      // Araya girme: Nova konuşurken kullanıcının yeni sözü geldi (yankı silinmiş mikrofondan).
+      // 2.9.7 (GPTLIVE_DEVICE_CUT 2): onay sesi kesmez, gerçek söz keser. 0: hiç kesme (2.9.6), 1: her söz (2.9.5).
+      if (state == LINK_SPEAK && !spkQuiet && duplexNow() && !lateTail) {
+        if (!overlapAt) {
+          overlapAt = n;
+          overlapLoudAt = 0;
+          overlaps++;
+          ovSifirla();
+          if (verbose) logLine("[nova]  Nova konuşurken söz geldi (tamponda %u ms ses var)", (unsigned)spkBufferedMs());
+        }
+        size_t cl = strlen(clean);
+        if (ovLen + cl + 1 >= sizeof(ovText)) {      // doldu: en eskisi atılır, yeni söz ("dur") hep görülür
+          ovLen = ovYankiLen = 0;
+          ovText[0] = 0;
+        }
+        if (cl + 1 < sizeof(ovText)) {
+          memcpy(ovText + ovLen, clean, cl + 1);
+          ovLen += cl;
+        }
+        // 2.9.11: Nova'nın kendi sözünün yankısı kesmez (sozkesme.h SonSozler)
+        yanki = GPTLIVE_YANKI_PENCERE_MS > 0 && (novaSoz.yankiMi(ovText, n, GPTLIVE_YANKI_PENCERE_MS) ||
+                      novaSoz.yankiMi(kararMetni(), n, GPTLIVE_YANKI_PENCERE_MS));
+        if (yanki) ovYankiLen = ovLen;       // sonraki söz ("hım") yankıyla birlikte değil, tek başına değerlendirilir
+        if (yanki && !ovYanki) {
+          ovYanki = true;
+          yankilar++;
+          olaylar++;
+          logLine("[nova]  kendi sesi yazıya döküldü (yankı): \"%s\"; Nova'nın sözü kesilmedi", ovText);
+        }
+        ovBekleAt = 0;
+        if (!yanki && hizliYasakAt && since(n, hizliYasakAt) < 1500) hizliYasakAt = 0;   // geri alınan söz gerçekmiş, yazısı geç geldi (2.9.41)
+        if (!yanki) sozKarari(n, false);
+      }
+      if (state == LINK_THINK) state = LINK_LISTEN;
+      if (state != LINK_SPEAK || !lateTail) userTurnOpen = true;
       testOlay(TO_YAZI, 0, clean);
-      if (!testNow()) byeFeed(clean);     // 2.9.34: test kipinde sesle kapatma yok
+      if (!testNow()) byeFeed(clean, yanki);     // 2.9.34: test kipinde sesle kapatma yok
       armIdle(n);
       addLine(true, clean);
       uiText("user", clean, false);
@@ -1157,98 +1272,48 @@ struct Link : ModelSink {
     else uiText("nova", text, false);     // sesten önce gelen yazı beklemeden gösterilir
   }
 
-  void onUserTextDone() override { flushLine(true); }
-
-  void onGenerationComplete() override {
-    if (verbose) tagLine("<- generationComplete");
-    if (dropTurn) { dropTurn = false; genDone = true; return; }
-    if (!genDone) {
-      genDone = true;
-      if (state == LINK_SPEAK) spkMarkEnd();
+  void ovSifirla() {
+    ovLen = ovYankiLen = 0;
+    ovText[0] = 0;
+    ovYanki = false;
+    ovOnay = false;
+    ovBekleAt = 0;
+  }
+  // Üst üste konuşmada ovText'e göre: onaysa sürer, gerçek sözse kesilir, yarımsa GPTLIVE_SOZ_BEKLE_MS beklenir (2.9.37)
+  void sozKarari(uint32_t n, bool bitti) {
+    if (GPTLIVE_DEVICE_CUT == 0) return;
+    sozkesme::Karar k = GPTLIVE_DEVICE_CUT == 1 ? sozkesme::GERCEK : sozkesme::karar(kararMetni(), bitti);
+    if (k == sozkesme::GERCEK) {
+      if (!kesmeModelde) reqVoiceCut = true;
+      else if (!ovOnay) {
+        ovOnay = true;
+        logLine("[nova]  araya girdin, cihaz kesmedi (susma kararı modelde): \"%s\"", ovText);
+      }
+    } else if (k == sozkesme::BEKLE) {
+      ovBekleAt = n ? n : 1;
+    } else if (tutAt) {
+      tutSurdur(n, "onay sesiymiş");      // hızlı kesme onay sesiydi: Nova hemen sürdürür
+      overlapAt = n | 1;                  // söz bitmediyse hızlı kesme onay eşiğini kullansın, hemen yeniden susmasın
+      ovOnay = true;
+    } else if (!ovOnay) {
+      ovOnay = true;
+      logLine("[nova]  onay sesi, Nova'nın sözü kesilmedi: \"%s\"", ovText);
     }
   }
-
-  void onTurnComplete() override {
-    if (verbose) tagLine("<- turnComplete");
-    turnDone = true;
-    dropTurn = false;
-    if (!genDone) {
-      genDone = true;
-      if (state == LINK_SPEAK) spkMarkEnd();
-    }
-    if (state == LINK_THINK) enterListen(false);
-  }
-
-  void onInterrupted() override {
-    tagLine("<- interrupted (söz kesildi)");
-    spkFlush();
-    atilaniAyir();
-    dropCaptions();
-    genDone = turnDone = true;
-    dropTurn = false;
-    turnRefAt = turnFirstTextAt = turnFirstAudioAt = 0;
-    turnPlayLogged = false;
-    flushLines();
-    if (state == LINK_SPEAK) enterListen(true);
-  }
-
-  void onVoiceActivity(bool start, int32_t offsetMs) override {
-    uint32_t n = now();
-    uint32_t sentMs = sessFrames * (uint32_t)(MIC_FRAME_SAMPLES * 1000 / MIC_RATE);
-    if (verbose) {
-      if (offsetMs >= 0)
-        tagLine("<- voiceActivity %s (ses akışının %.2f. saniyesi; şu ana dek gönderilen %.2f sn)",
-                start ? "başladı" : "bitti", offsetMs / 1000.0, sentMs / 1000.0);
-      else
-        tagLine("<- voiceActivity %s", start ? "başladı" : "bitti");
-    }
-    vadSeen = true;
-    vadActive = start;
-    armIdle(n);
-    if (start) {
-      vadEndAt = 0;
-      vadLagMs = -1;
-      if (state == LINK_THINK) state = LINK_LISTEN;      // düşünürken yeniden konuşmaya başladın
-    } else {
-      vadEndAt = n;
-      // Sözün bitimi akışın offsetMs'inde; biz sentMs'e kadar yolladık. Fark, sunucunun
-      // karar verip haber vermesinin ne kadar sürdüğü (akla yatkın değilse kullanılmaz).
-      vadLagMs = (offsetMs >= 0 && sentMs >= (uint32_t)offsetMs && sentMs - (uint32_t)offsetMs < 30000)
-                   ? (int32_t)(sentMs - (uint32_t)offsetMs) : -1;
-      if (state == LINK_LISTEN) { state = LINK_THINK; thinkSince = n; }
-    }
-  }
-
-  void onGoAway(int secondsLeft) override {
-    tagLine("<- goAway: bağlantı %d sn sonra kapanacak, uygun anda yenilenecek", secondsLeft);
-    goAwayPending = true;
-  }
-
-  void onResume(const char *hd, bool resumable) override {
-    if (!resumable || !*hd) return;
-    if (strlen(hd) >= HANDLE_CAP) return;
-    bool first = !handle[0];
-    strcpy(handle, hd);
-    handleAt = now();
-    if (first && verbose) tagLine("<- devam anahtarı alındı (%u karakter)", (unsigned)strlen(hd));
-  }
-
-  void onUsage(long totalTokens) override { tokens = totalTokens; }
 
   void onSessionEnd(const char *reason, float seconds) override {
     bool asked = closing;
     closing = false;
     char how[96];
     snprintf(how, sizeof(how), "kapandı (%s)", reason);
-    if (!asked) tagLine("<- sunucu oturumu kapattı: %s", reason);
+    if (!asked) {
+      tagLine("<- sunucu oturumu kapattı: %s", reason);
+      kapandiAt = now() | 1;              // soket açık kalsa bile ölü oturumda beklenmez
+    }
     accountSession(seconds, how);
   }
 
   void onOther(const char *kind, const char *raw, size_t len) override {
-    if (!strcmp(kind, "boş")) {           // içi boş {} mesajı: sayılır, yazılmaz
-      if (!emptyMsgs++ && verbose) tagLine("<- boş mesaj ({}). Sunucu bunlardan sık yolluyor; sayılıp geçilecek.");
-      return;
-    }
     if (!strcmp(kind, "söz sırası")) {    // modelin tepki süresi (sunucunun saatiyle): yalnızca ayrıntılı kayıtta
       if (verbose) tagLine("<- söz sırası: %s", raw);
       return;
@@ -1284,10 +1349,11 @@ struct Link : ModelSink {
     }
     tagLine("<- sunucu hatası: %s", message);
     if (strstr(message, "arka model cevap veremedi")) backendAt = 0;
-    if (P->fullDuplex && level == 0 && strstr(message, "arka model cevap veremedi")) {
+    if (level == 0 && strstr(message, "arka model cevap veremedi")) {
       // Hızlandırma ayarları oturum açılırken kabul edilmiş ama arka model çalışırken hata verdi:
       // sonraki oturum bunlarsız açılsın.
       level = 1;
+      sadeAt = now() | 1;
       tagLine("arka modelin hızlandırma ayarları bırakıldı (sonraki oturumdan itibaren)");
     }
   }
@@ -1296,6 +1362,7 @@ struct Link : ModelSink {
   // Sunucu kurulumu kabul etmedi: sebebe göre bir şeyi bırakıp yeniden dene ya da vazgeç.
   void setupRejected(unsigned code, const char *reason) {
     tagLine("kurulum reddedildi: kod %u, sebep: %s", code, reason[0] ? reason : "(yazmıyor)");
+    sadeAt = now() | 1;
     // 2.9.35: ses modeli reddedildi (yeni model bu hesapta / bu taşımada yok): bir kez yedek modelle dene.
     // Arka modelin (delegation) hatası ve anahtar/kota hataları buraya girmez.
     const char *m = modelName();
@@ -1320,10 +1387,7 @@ struct Link : ModelSink {
       return;
     }
     bool voiceReason = !voiceOff && level <= 1 && containsNoCase(reason, "voice");
-    if (usedHandle) {
-      handle[0] = 0;
-      tagLine("devam anahtarı bırakıldı, yeni oturum açılıyor");
-    } else if (usedHistory && !voiceReason && !containsNoCase(reason, "delegation") && !containsNoCase(reason, "tool")) {
+    if (usedHistory && !voiceReason && !containsNoCase(reason, "delegation") && !containsNoCase(reason, "tool")) {
       if (usedVedaNotu) {                 // 2.9.36: önce yalnızca veda notunu bırak, geçmiş kalsın
         vedaNotuOff = true;
         tagLine("veda notu bırakıldı, geçmiş notsuz deneniyor");
@@ -1336,7 +1400,6 @@ struct Link : ModelSink {
       tagLine("\"%s\" sesi kabul edilmedi, varsayılan sesle deneniyor", endpoint().voice);
     } else if (level < P->maxLevel) {
       level++;
-      vadSeen = false;                    // sade ayarda sunucu konuşma işareti yollamayabilir
       tagLine("daha sade ayarla deneniyor (basamak %d)", level);
     } else {
       fatal(reason[0] ? reason : "sunucu kurulumu kabul etmedi");
@@ -1349,9 +1412,14 @@ struct Link : ModelSink {
   void connectStep() {
     uint32_t n = now();
     if (reqSleep) { reqSleep = false; tagLine("vazgeçildi"); toIdle(); return; }
-    if (!netUp) { fatal("WiFi yok"); return; }
-
     if (phase == PH_OPEN) {
+      // 2.9.39: kısa WiFi kopmasında beklenir (24 Aralık kaydı: 3,9 sn'de geri geldi); eskiden konuşma hemen bitiyordu
+      if (!netUp) {
+        if (!netYokAt) { netYokAt = n | 1; tagLine("WiFi yok, %d sn beklenecek", LINK_WIFI_BEKLE_MS / 1000); }
+        else if (since(n, netYokAt) > LINK_WIFI_BEKLE_MS) fatal("WiFi yok");
+        return;
+      }
+      netYokAt = 0;
       if (!after(n, retryAt)) return;
       if (attempts >= 6) { fatal("sunucuya bağlanılamadı"); return; }
       attempts++;
@@ -1362,10 +1430,8 @@ struct Link : ModelSink {
         fatal(b);
         return;
       }
-      if (handle[0] && since(n, handleAt) > HANDLE_MAX_AGE_MS) handle[0] = 0;
-      usedHandle = P->hasResume && level == 0 && handle[0];
       static ChatLine histLines[GPTLIVE_HISTORY_LINES];
-      usedHistoryN = P->fullDuplex && level <= 1 && !historyOff && !testNow() ? histCollect(histLines) : 0;
+      usedHistoryN = level <= 1 && !historyOff && !testNow() ? histCollect(histLines) : 0;
       usedHistory = usedHistoryN > 0;
       usedVedaNotu = usedHistory && vedaliBitti && !vedaNotuOff;
       char histNote[80] = "";
@@ -1373,8 +1439,8 @@ struct Link : ModelSink {
                                 usedVedaNotu ? " (vedayla bitmişti)" : "");
       char egNote[32] = "";
       if (eagerName()[0]) snprintf(egNote, sizeof(egNote), ", atılganlık %s", eagerName());
-      tagLine("bağlanıyor: model %s, ses %s, ayar basamağı %d%s%s%s", ep.model, voiceOff ? "(varsayılan)" : ep.voice, level,
-           egNote, usedHandle ? ", kaldığı yerden" : "", histNote);
+      tagLine("bağlanıyor: model %s, ses %s, ayar basamağı %d%s%s", ep.model, voiceOff ? "(varsayılan)" : ep.voice, level,
+           egNote, histNote);
 
       static char path[320], hdrs[320];
       P->buildPath(path, sizeof(path), ep.key, ep.model);
@@ -1393,7 +1459,9 @@ struct Link : ModelSink {
         retryAt = now() + (attempts <= 2 ? 400 : 1500);
         return;
       }
-      if (verbose) tagLine("bağlandı (%u ms), kurulum gönderiliyor", (unsigned)(now() - n));
+      baglantiMs = now() - n;
+      kurulumAt = now();
+      tagLine("bağlandı (%u ms), kurulum gönderiliyor", (unsigned)baglantiMs);
 
       P->reset();
       setupFailed = false;
@@ -1404,7 +1472,6 @@ struct Link : ModelSink {
       sysText[0] = 0;
       if (h.systemText) h.systemText(sysText, SYS_CAP);
       c.systemText = sysText;
-      c.resumeHandle = usedHandle ? handle : "";
       c.backendModel = GPTLIVE_BACKEND_MODEL;
       c.backendNote = GPTLIVE_BACKEND_NOTE;
       if (h.backendText && backendBuf) {
@@ -1452,9 +1519,12 @@ struct Link : ModelSink {
       }
       if (setupOk) {
         tagLine("hazır%s. Konuşabilirsin.", resuming ? " (bağlantı yenilendi)" : "");
+        if (!resuming)
+          gecikme::acildi(acilisAt, baglantiMs, since(now(), kurulumAt), since(now(), acilisAt), attempts, !strcmp(tas->ad(), "webrtc"));
         lagArmAt = now() + 5000;
-        int basePrebuf = tas->onTamponMs();
-        prebufMs = P->fullDuplex ? (basePrebuf > 0 ? basePrebuf : GPTLIVE_PREBUF_MS) : SPK_PREBUF_MS;
+        prebufTaban = tas->onTamponMs() > 0 ? tas->onTamponMs() : testNow() ? 300 : GPTLIVE_PREBUF_MS;   // test kipi: EES475 ölçümleri 300 ms ile alındı
+        prebufMs = prebufTaban;
+        temizTur = 0;
         spkSetPrebufMs(prebufMs);
         netLate = modelPauses = 0;
         overlaps = overlapStops = 0;
@@ -1462,29 +1532,33 @@ struct Link : ModelSink {
         novaSoz.temizle();
         rxPrevAt = 0;
         spkSetBoostDb(SPK_BOOST_DB_GPTLIVE);
-        sessOpen = P->fullDuplex;         // süre ücreti yalnızca bu tür sağlayıcıda izlenir
+        sessOpen = true;
         sessStartAt = now();
         sessUserSpoke = false;
-        sessFrames = 0;
         micDropBase = micDropCount();          // bağlanma sırasındaki taşmalar oturuma yazılmasın (2.9.24)
         stableSince = now();
-        genDone = turnDone = true;
+        genDone = true;
         enterListen(false);
         testOlay(TO_HAZIR);
-        if (bargeIn && P->fullDuplex && h.echoCancel) {
+        if (bargeIn && h.echoCancel) {
           h.echoCancel(true);               // mikrofon görevi bir sonraki okumada kurar; kurulamazsa eski davranış
           if (!resuming) logLine("[bağ] araya girme açık: Nova konuşurken de dinliyorum (yankı silme)");
         }
-        if (!resuming && h.readyChime) {
-          // "Şimdi konuşabilirsin" sesi: çalarken mikrofon modele gitmez (GPT-Live'da yerine sessizlik gider)
-          uint32_t ms = h.readyChime();
-          micOpenAt = now() + ms + 60;
-        }
+        bool konusuyor = false;
+        bool onVar = onHazirla(&konusuyor);     // 2.9.37: bağlanırken konuşuldu
+        if (!onVar) onBirak();
+        // "Bağlandım" sesi. Tam o anda konuşuluyorsa çalınmaz: yankı kapısı sözün ortasını keserdi. Bağlanırken
+        // konuşulmadıysa çalarken mikrofon modele gitmez (yerine sessizlik gider).
+        uint32_t ms = !resuming && h.readyChime && !konusuyor ? h.readyChime() : 0;
+        if (onVar) micOpenAt = now();
+        else if (ms) micOpenAt = now() + ms + 60;
       }
       return;
     }
     if (r == Tasima::KAPANDI) {
-      if (tas->baglantiHatasi()) {        // WebRTC: bağlantı kurulamadı (ayar reddi değil); merdiven inmez
+      // Bağlantı koptu, ayar reddi değil: merdiven inmez. 2.9.39: WebSocket'te de (eskiden her kopuşta geçmiş, araçlar ve
+      // web araması bırakılıyordu). Üç kez üst üste sebepsiz kapanırsa ayardan şüphelenilir.
+      if (tas->baglantiHatasi() && (++kurulumKopma < 3 || !strcmp(tas->ad(), "webrtc"))) {
         tagLine("bağlantı kurulamadı: %s", tas->hata());
         tas->kapat();
         phase = PH_OPEN;
@@ -1510,7 +1584,7 @@ struct Link : ModelSink {
          reason[0] ? reason : "(yazmıyor)", tas->hata());
     flushLines();
     spkFlush();
-    if (P->fullDuplex) accountSession(0, "koptu");
+    accountSession(0, "koptu");
     if (isFatalReason(reason)) { fatal(reason); return; }
     if (reconnects >= 2) { fatal("bağlantı sürekli kopuyor"); return; }
     reconnects++;
@@ -1520,6 +1594,102 @@ struct Link : ModelSink {
   // Mikrofon çerçevesi (MIC_FRAME_SAMPLES örnek, PSRAM'de): oturumda, bağlanırken ve uykuda aynı
   // görevden sırayla kullanılır
   int16_t *frame = nullptr;
+
+  // ---- Ön kayıt (2.9.37): bağlanırken gelen mikrofon çerçeveleri (ON_KAYIT_MS'lik halka, PSRAM)
+  static const int CERCEVE_MS = MIC_FRAME_SAMPLES * 1000 / MIC_RATE;
+  static const int ON_N = ON_KAYIT_MS > 0 ? ON_KAYIT_MS / CERCEVE_MS : 1;
+  int16_t *onBuf = nullptr;
+  int onBas = 0, onSay = 0;
+  int onCikan = 0;                     // gönderim başladığından beri halkadan çıkan çerçeve
+  int onSayma = 0;                     // baştaki bu kadar çerçeve söz sayılmaz ("Hey Nova"nın sonu, uyanma sesinin yankısı)
+  bool onTopla = false;                // bağlanılıyor: çerçeveler atılmaz, biriktirilir
+  bool onBosalt = false;               // oturum açık: önce birikenler gider, canlı ses arkasına eklenir
+  uint32_t onSonraki = 0;              // sıradaki çerçevenin gönderileceği an
+  int onSessiz = 0;                    // art arda sessiz çerçeve (WebRTC'de birikmeyi eritmek için)
+  uint32_t onAtlanan = 0;
+  uint32_t onBasla = 0, onGiden = 0;   // gönderimin başladığı an, o andan beri giden ses (ms)
+
+  static int32_t cerceveTepe(const int16_t *f) {    // modele giden seviyede
+    int32_t t = 0;
+    for (int j = 0; j < MIC_FRAME_SAMPLES; j++) {
+      int32_t v = f[j] < 0 ? -(int32_t)f[j] : f[j];
+      if (v > t) t = v;
+    }
+    return (t * MIC_UPLINK_GAIN_Q8) >> 8;
+  }
+  static bool cerceveYuksek(const int16_t *f) { return cerceveTepe(f) > MIC_ACTIVITY_PEAK; }
+  int16_t *onCerceve(int i) { return onBuf + (size_t)((onBas + i) % ON_N) * MIC_FRAME_SAMPLES; }
+  void onAt() { onBas = (onBas + 1) % ON_N; onSay--; onCikan++; }
+  void onOku() {                                    // kuyruktakileri halkaya taşır; dolduysa en eski atılır
+    for (int i = 0; i < ON_N + 8 && micReadFrame((uint8_t *)frame); i++) {
+      if (onSay == ON_N) { onAt(); if (onSayma) onSayma--; }
+      memcpy(onCerceve(onSay), frame, MIC_FRAME_BYTES);
+      onSay++;
+      if (onTopla) {                                // ekranın çekirdeği bağlanırken de sese tepki versin
+        int32_t t = cerceveTepe(frame);
+        if (t > gModeleGiden) gModeleGiden = (uint16_t)(t > 65535 ? 65535 : t);
+      }
+    }
+  }
+  void onBirak() {
+    if (onTopla || onBosalt) micDerinKuyruk(false);
+    onTopla = onBosalt = false;
+    onBas = onSay = 0;
+  }
+  // Oturum açıldı: bağlanırken konuşulduysa sözün başından öncesi atılır ve true döner (gönderilecek).
+  // konusuyor: söz şu anda da sürüyor (son 400 ms'de yüksek çerçeve var).
+  bool onHazirla(bool *konusuyor) {
+    if (!onTopla) return false;
+    onOku();
+    int yuksek = 0, ilk = -1, son = -1;
+    for (int i = onSayma; i < onSay; i++)
+      if (cerceveYuksek(onCerceve(i))) { yuksek++; son = i; if (ilk < 0) ilk = i; }
+    if (yuksek < ON_KAYIT_YUKSEK || !micOk) {
+      if (yuksek) logLine("[bağ] ön kayıt atıldı: yalnızca %d yüksek çerçeve (en az %d)", yuksek, ON_KAYIT_YUKSEK);
+      onBirak();
+      return false;
+    }
+    // Söz sayılmayan bölümde başladıysa ("Hey Nova, saat kaç" bir solukta) başı da gitsin
+    while (ilk > 0 && (cerceveYuksek(onCerceve(ilk - 1)) || (ilk > 1 && cerceveYuksek(onCerceve(ilk - 2))))) ilk--;
+    *konusuyor = son >= onSay - 400 / CERCEVE_MS;
+    for (int i = ilk - ON_KAYIT_PAY; i > 0; i--) onAt();
+    onTopla = false;
+    onBosalt = true;
+    onSonraki = onBasla = now();
+    onGiden = 0;
+    onCikan = 0;
+    onSessiz = 0;
+    onAtlanan = 0;
+    gecikme::onKayit((uint32_t)onSay * CERCEVE_MS);
+    logLine("[bağ] ön kayıt: bağlanırken konuştun, %u ms ses modele gidiyor%s",
+            (unsigned)(onSay * CERCEVE_MS), *konusuyor ? " (söz sürüyor, hazır sesi çalınmadı)" : "");
+    return true;
+  }
+  // Oturumdaki mikrofon kaynağı: ön kayıt bitene kadar halkadan (ölçülü hızla), sonra doğrudan kuyruktan
+  bool mikrofonAl(uint32_t n) {
+    if (!onBosalt) return micReadFrame((uint8_t *)frame);
+    onOku();
+    int aralik = tas->onKayitAralikMs();
+    if (onGiden > since(n, onBasla) + ON_KAYIT_ONDE_MS) aralik = CERCEVE_MS;   // 2.9.40: yığın sınırı
+    if (aralik >= CERCEVE_MS) {
+      // Gerçek zamanlı taşıma: 400 ms'den uzun sessizliğin fazlası atlanır, canlı sese böyle yetişilir
+      while (onSay > 1 && !cerceveYuksek(onCerceve(0)) && onSessiz >= 5) { onAt(); onAtlanan++; }
+    }
+    if (!onSay) {
+      logLine("[bağ] ön kayıt bitti, canlı sese geçildi (atlanan sessizlik %u ms)",
+              (unsigned)(onAtlanan * CERCEVE_MS));
+      onBirak();
+      return false;
+    }
+    if (!after(n, onSonraki)) return false;
+    onSonraki += aralik;
+    if (since(n, onSonraki) > 500) onSonraki = n + aralik;      // uzun duraklamadan sonra patlama olmasın
+    memcpy(frame, onCerceve(0), MIC_FRAME_BYTES);
+    onGiden += CERCEVE_MS;
+    onSessiz = cerceveYuksek(frame) ? 0 : onSessiz + 1;
+    onAt();
+    return true;
+  }
 
   void pumpMic(uint32_t n) {
     bool open = (state == LINK_LISTEN || state == LINK_THINK || (state == LINK_SPEAK && spkQuiet)) && after(n, micOpenAt) && tas->acik();
@@ -1538,12 +1708,11 @@ struct Link : ModelSink {
       logLine("[mik] mikrofon geri geldi, dinliyorum");
       uiText("nova", UI_TR("Mikrofon geri geldi.", "Mics are back."), true);
     }
-    for (int i = 0; i < 4 && micReadFrame((uint8_t *)frame); i++) {
+    for (int i = 0; i < 4 && mikrofonAl(n); i++) {
       if (!open) {
-        // Kapalıyken çerçeveler atılır: kuyrukta eski ses birikmesin. GPT-Live'da akış kesilmez
+        // Kapalıyken çerçeveler atılır: kuyrukta eski ses birikmesin. Akış kesilmez
         // (oturumun saati giriş sesidir): mikrofonun yerine sessizlik gider.
-        if (!P->fullDuplex || !tas->acik()) continue;
-        sessFrames++;
+        if (!tas->acik()) continue;
         // Nova konuşurken karşıdan yoğun ses (64 KB/s) gelir; aynı anda 64 KB/s sıfır çerçevesi
         // göndermek TCP alım penceresini tıkayabiliyor (2.8.3 İngilizce kaydı: 2,5 sn boşluk).
         // Hoparlör tamponu dolarken hiç gönderilmez, normalde 4 çerçevede 1 gönderilir.
@@ -1581,10 +1750,9 @@ struct Link : ModelSink {
       }
       // Nova konuşurken yankı kapısı kapalıysa (peak == 0, kullanıcı susuyor) sıfır çerçeveleri seyreltilir;
       // kullanıcı konuşmaya başladığı anda (peak > 0) her çerçeve gecikmesiz gider.
-      if (P->fullDuplex && state == LINK_SPEAK && !spkQuiet && peak == 0 && tas->sessizlikSeyrelt()) {
+      if (state == LINK_SPEAK && !spkQuiet && peak == 0 && tas->sessizlikSeyrelt()) {
         if ((!genDone && spkBufferedMs() < (uint32_t)prebufMs) || (++speakSilentSkip & 3) != 0) {
           silentFrames++;
-          sessFrames++;
           continue;
         }
       } else {
@@ -1602,29 +1770,11 @@ struct Link : ModelSink {
       if (state == LINK_SPEAK && !spkQuiet && duplexNow()) kapiIzle(peak);
       else kapiKapat();
       if (loud) txLoudFrames++;
-      if (P->fullDuplex) {
-        // Konuşma olup olmadığına gelen yazı karar verir (onText). Yerel ses seviyesi klavye
-        // tıkırtısını konuşmadan ayıramaz: uyku sayacına ve ekrana karışmaz, yalnızca kaba gecikme
-        // ölçümünde kullanılır (2.2.8'de klavye sesi oturumu 75 sn açık tutmuştu).
-        if (loud) { localSpeechAt = n; localLoudAt = n; }
-      } else if (vadSeen) {
-        // Sunucu "konuşma var" dediği sürece yereldeki son yüksek ses, sustuğun an sayılır
-        // (yalnızca gecikme ölçümü için). Ekran ve uyku sayacı yerel sese bakmaz.
-        if (loud && vadActive) localSpeechAt = n;
-      } else if (loud) {
-        // Yedek yol: sunucu konuşma işareti yollamıyorsa yerel tahmin kullanılır.
-        idleDeadline = n + LINK_IDLE_SLEEP_MS;        // quietDeadline'a dokunmaz: tıkırtı sonsuza dek uyanık tutamaz
-        localSpeechAt = n;
-        heardSpeech = true;
-        quietFrames = 0;
-        if (state == LINK_THINK) state = LINK_LISTEN;
-      } else if (heardSpeech && state == LINK_LISTEN && ++quietFrames >= 6) {
-        state = LINK_THINK;
-        thinkSince = n;
-      }
+      // Konuşma olup olmadığına gelen yazı karar verir (onText). Yerel ses seviyesi klavye tıkırtısını konuşmadan
+      // ayıramaz: uyku sayacına ve ekrana karışmaz, yalnızca kaba gecikme ölçümünde kullanılır.
+      if (loud) { localSpeechAt = n; localLoudAt = n; }
       if (!tas->sesGonder(frame, MIC_FRAME_SAMPLES)) { onClosed(); return; }
       sentFrames++;
-      sessFrames++;
       lastTxAt = n;
       if (state == LINK_SPEAK) break;     // konuşurken adım başına en çok 1 gönderim: gelen ses bekletilmesin
     }
@@ -1678,6 +1828,7 @@ struct Link : ModelSink {
       if (state == LINK_SPEAK) {
         logLine("[nova]  söz kesildi (buton)");
         uint32_t heard = playedMs();                         // kullanıcının gerçekten duyduğu kadarı
+        tutAt = 0;
         spkFlush();
         atilaniAyir();
         dropCaptions();
@@ -1698,21 +1849,27 @@ struct Link : ModelSink {
       uint32_t h = echoNetHeldMs();
       if (h > netEnCok) netEnCok = h;
     }
-    if (P->fullDuplex && state == LINK_SPEAK && !spkQuiet && duplexNow() &&
+    if (ovBekleAt && (state != LINK_SPEAK || spkQuiet)) ovBekleAt = 0;
+    if (ovBekleAt && since(n, ovBekleAt) >= GPTLIVE_SOZ_BEKLE_MS) {
+      ovBekleAt = 0;
+      sozKarari(n, true);                 // devamı gelmedi: eldeki sözle karar
+    }
+    if (state == LINK_SPEAK && !spkQuiet && !tutAt && duplexNow() && !kesmeModelde &&
         GPTLIVE_DEVICE_CUT >= 1 && GPTLIVE_FAST_CUT_MS > 0 && !reqVoiceCut) {
       bool lateTail = since(n, speakAt) <= GPTLIVE_BARGE_GUARD_MS ||
                       (preSpeechUserText && lineAt[1] && since(n, lineAt[1]) < 1200);
       uint32_t held = echoNetHeldMs();
-      if (!lateTail && held >= GPTLIVE_FAST_CUT_MS) {
+      // Yazısı onay ("evet, evet, aynen") ya da Nova'nın yankısı çıktıysa süre tek başına yetmez (2.9.39)
+      uint32_t esik = overlapAt && (ovOnay || ovYanki) ? GPTLIVE_FAST_CUT_ONAY_MS : GPTLIVE_FAST_CUT_MS;
+      if (hizliYasakAt && since(n, hizliYasakAt) > GPTLIVE_HIZLI_YASAK_MS) hizliYasakAt = 0;
+      if (!lateTail && !hizliYasakAt && held >= esik) {
         if (!overlapAt) {
           overlapAt = n;
           overlapLoudAt = 0;
           overlaps++;
-          ovLen = 0;
-          ovText[0] = 0;
-          ovYanki = false;
-          ovOnay = false;
+          ovSifirla();
         }
+        ovBekleAt = 0;
         reqFastCut = true;
         fastCutMs = held;
         reqVoiceCut = true;
@@ -1724,9 +1881,15 @@ struct Link : ModelSink {
       uint32_t hizliMs = fastCutMs;
       reqFastCut = false;
       fastCutMs = 0;
-      if (state == LINK_SPEAK && !spkQuiet) {
-        // Model kullanıcıyı duydu ve susacak; cihazın tamponunda bekleyen (1-2 sn'ye varabilen) ses
-        // BARGE_FADE_MS boyunca yumuşakça sönümlendirilir. Turun hâlâ gelen sesi akış durana dek atılır.
+      bool kesin = GPTLIVE_GERI_AL_MS == 0 || (genDone && !hizli) || sozkesme::kesinKes(kararMetni());
+      if (state == LINK_SPEAK && tutAt) {
+        if (kesin) {
+          logLine("[kesme] söz kesin: \"%s\"", kararMetni());
+          kes(n, since(n, rxLoudAt) <= GPTLIVE_END_GAP_MS);   // model çoktan sustuysa atılacak ses yok: yeni cevabı yutma (2.9.41)
+        }
+      } else if (state == LINK_SPEAK && !spkQuiet) {
+        // Nova BARGE_FADE_MS içinde yumuşakça susar. Söz kesinse ("dur", bir cümle) ses atılır. Değilse bekletilir ve
+        // tutAdim() modele bakarak karar verir: model de susarsa atılır, konuşmayı sürdürürse Nova devam eder (2.9.39).
         voiceCuts++;
         olaylar++;
         if (hizli)
@@ -1736,61 +1899,50 @@ struct Link : ModelSink {
           logLine("[nova]  söz kesildi (araya girdin: \"%s\"; tamponda %u ms ses sönümlendi; hızlı kesme sayacı en çok %u ms)",
                   ovText, (unsigned)spkBufferedMs(), (unsigned)netEnCok);
         kesmeCizgisi(n);
-        spkSoftFlush(BARGE_FADE_MS);
-        atilaniAyir();
-        dropCaptions();
-        turnRefAt = turnFirstTextAt = turnFirstAudioAt = 0;
-        turnPlayLogged = false;
-        if (!genDone) { dropTurn = true; dropSince = n; }
-        flushLine(false);
-        enterListen(false);
+        if (kesin) {
+          kes(n, !genDone);
+        } else {
+          spkHold(BARGE_FADE_MS);
+          tutAt = n | 1;
+        }
       }
     }
+    if (tutAt && state == LINK_SPEAK) tutAdim(n);
     if (pendingText[0] && (state == LINK_LISTEN || state == LINK_THINK)) sendPendingText();
     if (pendingNote[0] && (state == LINK_LISTEN || state == LINK_THINK)) sendPendingNote();
     if (toolN) runTools(n);
     if (dropTurn && since(n, dropSince) > 15000) dropTurn = false;
-    if (P->fullDuplex) {
-      // "Cevap bitti" işareti gelmez: kesilen turun sesi, akış durunca atılmış sayılır.
-      if (dropTurn && since(n, dropSince) > GPTLIVE_END_GAP_MS && since(n, rxLoudAt) > GPTLIVE_END_GAP_MS) {
-        dropTurn = false;
-        reportOverlap();                  // kesilen turun akışı durdu: model ne kadar sonra sustu
-      }
-      // Yazıların da bitiş işareti yok: bir süre yeni parça gelmeyen ve mikrofonda konuşma sürmeyen satır Serial'e basılır.
-      if (lineBuf[1][0] && since(n, lineAt[1]) > GPTLIVE_THINK_AFTER_MS && (!localLoudAt || since(n, localLoudAt) > 600)) flushLine(true);
-      if (state != LINK_SPEAK && lineBuf[0][0] && since(n, lineAt[0]) > 1200) flushLine(false);
-      // Sunucunun cihazdan beklediği yanıt varsa gönder (arka model yokken devredilen iş)
-      if (P->buildPending && tas->acik()) {
-        for (int k = 0; k < 4; k++) {
-          size_t len = P->buildPending(tas->txTampon(), tas->txKap());
-          if (!len) break;
-          tas->olayGonder(len);
-        }
+    // "Cevap bitti" işareti gelmez: kesilen turun sesi, akış durunca atılmış sayılır.
+    if (dropTurn && since(n, dropSince) > GPTLIVE_END_GAP_MS && since(n, rxLoudAt) > GPTLIVE_END_GAP_MS) {
+      dropTurn = false;
+      reportOverlap();                  // kesilen turun akışı durdu: model ne kadar sonra sustu
+    }
+    // Yazıların da bitiş işareti yok: bir süre yeni parça gelmeyen ve mikrofonda konuşma sürmeyen satır Serial'e basılır.
+    if (lineBuf[1][0] && since(n, lineAt[1]) > GPTLIVE_THINK_AFTER_MS && (!localLoudAt || since(n, localLoudAt) > 600)) flushLine(true);
+    if (state != LINK_SPEAK && lineBuf[0][0] && since(n, lineAt[0]) > 1200) flushLine(false);
+    // Sunucunun cihazdan beklediği yanıt varsa gönder (arka model yokken devredilen iş)
+    if (P->buildPending && tas->acik()) {
+      for (int k = 0; k < 4; k++) {
+        size_t len = P->buildPending(tas->txTampon(), tas->txKap());
+        if (!len) break;
+        tas->olayGonder(len);
       }
     }
 
+    if (kapandiAt && since(n, kapandiAt) > 500) { onClosed(); return; }
+
     // 3) duruma göre
-    if (state == LINK_SPEAK) {
+    if (state == LINK_SPEAK && tutAt) {
+      // ses bekletiliyor: bitiş ve altyazı hesabı durur, kararı tutAdim() verir
+    } else if (state == LINK_SPEAK) {
       showCaptions(false);
       bool ended = audioTakePlayEnd();
-      if (audioTakePlayStart() && !turnPlayLogged && P->fullDuplex) {
+      if (audioTakePlayStart() && !turnPlayLogged) {
         turnPlayLogged = true;
         testOlay(TO_HOPARLOR);
-        if (verbose) {
-          if (turnRefAt && turnFirstTextAt)
-            logLine("[akış] cevap #%u: son sesten ilk yazı %u ms, ilk ses %u ms, hoparlör %u ms (ön tampon %u ms, yazı->ses %+ld ms)",
-                    (unsigned)(turns + 1), (unsigned)since(turnFirstTextAt, turnRefAt), (unsigned)since(turnFirstAudioAt, turnRefAt),
-                    (unsigned)since(n, turnRefAt), (unsigned)since(n, turnFirstAudioAt), (long)(int32_t)(turnFirstAudioAt - turnFirstTextAt));
-          else if (turnRefAt)
-            logLine("[akış] cevap #%u: son sesten ilk ses %u ms, hoparlör %u ms (ön tampon %u ms)",
-                    (unsigned)(turns + 1), (unsigned)since(turnFirstAudioAt, turnRefAt), (unsigned)since(n, turnRefAt),
-                    (unsigned)since(n, turnFirstAudioAt));
-          else
-            logLine("[akış] cevap #%u: ilk sesten hoparlöre %u ms (ön tampon %d ms)",
-                    (unsigned)(turns + 1), (unsigned)since(n, turnFirstAudioAt), prebufMs);
-        }
+        akisSatiri(n, false);
       }
-      if (P->fullDuplex && !genDone && since(n, speakAt) > GPTLIVE_NOISE_CHECK_MS && since(n, lineAt[0]) > GPTLIVE_NOISE_CHECK_MS &&
+      if (!genDone && since(n, speakAt) > GPTLIVE_NOISE_CHECK_MS && since(n, lineAt[0]) > GPTLIVE_NOISE_CHECK_MS &&
           since(n, winAt) < 2000 && (winMax > winPrevMax ? winMax : winPrevMax) < GPTLIVE_NOISE_MAX_RMS) {
         // Ses "konuşma" eşiğini aşıyor ama düşük seviyeli ve yazısı yok: sunucu susarken hışırtı
         // yolluyor demektir. Eşik yükseltilir; yoksa cihaz hep "konuşuyor" kalır, mikrofon açılmaz.
@@ -1800,25 +1952,23 @@ struct Link : ModelSink {
         if (yeni > outSilenceRms) outSilenceRms = yeni;
         tagLine("not: %u sn'dir yazısı olmayan, düşük seviyeli ses geliyor (seviye %u). Konuşma sayılmayacak; sessizlik eşiği %u yapıldı.",
                 (unsigned)(GPTLIVE_NOISE_CHECK_MS / 1000), (unsigned)lvl, (unsigned)outSilenceRms);
-        genDone = turnDone = true;
+        genDone = true;
         spkFlush();
         finishSpeak();
         return;
       }
-      if (P->fullDuplex && !genDone && since(n, lastAudioAt) > GPTLIVE_END_GAP_MS) {
+      if (!genDone && since(n, lastAudioAt) > GPTLIVE_END_GAP_MS) {
         // Bitiş işareti gelmez: bir süredir sesli parça gelmediyse cevap bitmiş sayılır.
         // Tampon sıfırlanmaz (spkFlush çağrılmaz): model cümle ortasında duraksadıysa yeni ses geldiğinde
         // ön tamponu baştan doldurmak zorunda kalmadan kesintisiz devam eder.
-        genDone = turnDone = true;
+        genDone = true;
         uint32_t tailMs = (uint32_t)((uint64_t)tailSilentBytes * 1000 / (2 * SPK_RATE));
         spkMarkEnd();
         if (spkBufferedMs() <= tailMs) speakerQuiet(n);
       }
-      if (P->fullDuplex) {
-        if (ended && genDone && !spkQuiet) speakerQuiet(n);
-        // Hoparlör sustu ve yeterince uzun süredir ses gelmiyor: cevap bitti.
-        if (spkQuiet && (userCutPause || since(n, lastAudioAt) > GPTLIVE_ANSWER_END_MS)) { finishSpeak(); return; }
-      } else if (ended && genDone) { finishSpeak(); return; }
+      if (ended && genDone && !spkQuiet) speakerQuiet(n);
+      // Hoparlör sustu ve yeterince uzun süredir ses gelmiyor: cevap bitti.
+      if (spkQuiet && (userCutPause || since(n, lastAudioAt) > GPTLIVE_ANSWER_END_MS)) { finishSpeak(); return; }
       if (genDone && spkBufferedMs() == 0 && since(n, lastAudioAt) > 2500) { finishSpeak(); return; }
       if (!genDone && since(n, lastAudioAt) > 15000) {
         tagLine("cevap yarım kaldı (15 sn ses gelmedi)");
@@ -1828,13 +1978,6 @@ struct Link : ModelSink {
         return;
       }
     } else {
-      if (goAwayPending && state == LINK_LISTEN && turnDone && !vadActive) {
-        goAwayPending = false;
-        tagLine("bağlantı yenileniyor");
-        tas->kapat();
-        beginConnect(true);
-        return;
-      }
       if (byePending && since(n, byeAt) > LINK_BYE_WAIT_MS) { byeClose(); return; }      // vedaya cevap gelmedi
       if (lagRefreshDue(n)) {
         lagRefreshes++;
@@ -1858,7 +2001,7 @@ struct Link : ModelSink {
         beginConnect(true);
         return;
       }
-      if (P->fullDuplex && state == LINK_LISTEN && userTurnOpen && since(n, lineAt[1]) > GPTLIVE_THINK_AFTER_MS &&
+      if (state == LINK_LISTEN && userTurnOpen && since(n, lineAt[1]) > GPTLIVE_THINK_AFTER_MS &&
           (!localLoudAt || since(n, localLoudAt) > 600)) {
         state = LINK_THINK;               // kullanıcının yazısı ve sesi durdu: cevap bekleniyor
         thinkSince = n;
@@ -1866,11 +2009,11 @@ struct Link : ModelSink {
       }
       // Sunucu "konuşma sürüyor" diyorsa uyku sayacı bekler; işaret takılı kalırsa üst sınır keser.
       // Arka model bir işi sürdürürken (arama 10-20 sn sürebiliyor) oturum sessizlik yüzünden kapatılmaz.
-      bool backendWait = P->fullDuplex && backendAt && since(n, backendAt) < LINK_BACKEND_WAIT_MS;
-      if (state == LINK_THINK && !backendWait && since(n, thinkSince) > LINK_THINK_MAX_MS) backToListen();
+      bool backendWait = backendAt && since(n, backendAt) < LINK_BACKEND_WAIT_MS;
+      if (state == LINK_THINK && !backendWait && since(n, thinkSince) > LINK_THINK_MAX_MS) state = LINK_LISTEN;   // cevap gelmedi: yalnızca ekran değişir
       // Kısa kapanış: cevap soruyla bitmedi, ardından kimse konuşmadı. Mikrofonda yeni bir ses varsa (konuşmaya
       // başlamış olabilir, yazısı henüz gelmedi) biraz daha beklenir; klavye bunu en çok normal uyku süresine uzatır.
-      if (shortDeadline && state == LINK_LISTEN && !backendWait && !userTurnOpen && !vadActive && !holding(n) &&
+      if (shortDeadline && state == LINK_LISTEN && !backendWait && !userTurnOpen && !holding(n) &&
           after(n, shortDeadline)) {
         if (localLoudAt && since(n, localLoudAt) < 1500) {
           shortDeadline = n + 1000;
@@ -1881,8 +2024,19 @@ struct Link : ModelSink {
           return;
         }
       }
+      if (!testNow() && !backendWait) {     // 2.9.40: ücret sınırı
+        bool cevapsiz = since(n, novaSonAt) > (holding(n) ? 2 : 1) * (uint32_t)LINK_CEVAPSIZ_MS;
+        bool uzun = since(n, konusmaBasAt) > LINK_KONUSMA_EN_COK_MS && since(n, lineAt[1]) > 1500;
+        if (cevapsiz || uzun) {
+          tagLine(cevapsiz ? "%u dk'dır söz geliyor ama Nova cevap vermedi (televizyon ya da sohbet olabilir), oturum kapatıldı. %s"
+                           : "konuşma %u dk sürdü (ücret sınırı), oturum kapatıldı. %s",
+                  (unsigned)(since(n, cevapsiz ? novaSonAt : konusmaBasAt) / 60000), wakeHint());
+          toIdle();
+          return;
+        }
+      }
       if (state == LINK_LISTEN && !backendWait && !holding(n) &&
-          (after(n, quietDeadline) || (!vadActive && after(n, idleDeadline)))) {
+          (after(n, quietDeadline) || after(n, idleDeadline))) {
         tagLine("%u sn konuşma yok, oturum kapatıldı. %s", (unsigned)((since(n, armedAt) + 500) / 1000), wakeHint());
         toIdle();
         return;
@@ -1903,7 +2057,7 @@ struct Link : ModelSink {
   // Ağ birikmesi (2.9.2): ping ya da cevapsız pingin yaşı GPTLIVE_LAG_HOLD_MS boyunca eşiğin üstündeyse ve
   // kimse konuşmuyorsa (Nova'nın sözü bitti, kullanıcının sesi ve yazısı yok) bağlantı yenilenir.
   bool lagRefreshDue(uint32_t n) {
-    if (!GPTLIVE_LAG_RTT_MS || !P->fullDuplex || !sessOpen || !tas->acik() || testNow()) { lagSince = 0; return false; }
+    if (!GPTLIVE_LAG_RTT_MS || !sessOpen || !tas->acik() || testNow()) { lagSince = 0; return false; }
     uint32_t rtt = tas->sayac().rttSon, yas = tas->yoklamaYasi(), lag = rtt > yas ? rtt : yas;
     if (lag < GPTLIVE_LAG_RTT_MS) { lagSince = 0; return false; }
     if (!lagSince) lagSince = n ? n : 1;
@@ -1911,7 +2065,7 @@ struct Link : ModelSink {
     if (lagRefreshes >= GPTLIVE_LAG_MAX || (lagRefreshAt && since(n, lagRefreshAt) < GPTLIVE_LAG_COOLDOWN_MS)) return false;
     bool backendWait = backendAt && since(n, backendAt) < LINK_BACKEND_WAIT_MS;
     bool userQuiet = !localLoudAt || since(n, localLoudAt) > 1500;
-    return state == LINK_LISTEN && turnDone && genDone && !vadActive && !userTurnOpen && !byePending && !backendWait &&
+    return state == LINK_LISTEN && genDone && !userTurnOpen && !byePending && !backendWait &&
            userQuiet && spkBufferedMs() == 0;
   }
 
@@ -1931,7 +2085,8 @@ struct Link : ModelSink {
     if (reqWakeRearm) { reqWakeRearm = false; wakeDisarm(); }
     bool use = h.wakeFeed && h.wakeArm && wakeEnabled && netUp && micOk && !hold && !netBusy;
     if (!use && wakeArmed) wakeDisarm();
-    if (use && !wakeArmed && after(n, wakeArmAt)) {
+    if (wakeArmAt && after(n, wakeArmAt)) wakeArmAt = 0;     // 0: bekleme yok (eski an 25 gün sonra "gelecek" sayılmasın)
+    if (use && !wakeArmed && !wakeArmAt) {
       wakeArmed = h.wakeArm(true);
       if (!wakeArmed) wakeArmAt = n + 30000;     // kurulamadı: bir süre sonra yeniden dene
     }
@@ -1984,12 +2139,12 @@ struct Link : ModelSink {
         if (reqWake) {
           reqWake = false;
           wakeDisarm();                     // uyandırma motoru kalkar: iç RAM şifreli bağlantıya kalsın
+          beginConnect(false);              // önce uyanma sesi ve ön kayıt, sonra WiFi'yi uyandırma
           if (h.beforeConnect) h.beforeConnect();
-          beginConnect(false);
         }
         break;
       case LINK_CONNECTING:
-        drainMic();
+        if (onTopla) onOku(); else drainMic();
         reqWake = false;
         reqInterrupt = false;
         if (hold) { tagLine("bakım (kablosuz yükleme): bağlantı bırakıldı"); toIdle(); break; }
@@ -2023,15 +2178,14 @@ bool linkBegin(WsTransport *t, const LinkHooks &hooks) {
   L.backendBuf = (char *)hooks.bigAlloc(BACKEND_CAP);
   L.toolQ = (Link::ToolCall *)hooks.bigAlloc(sizeof(Link::ToolCall) * TOOLQ_N);
   L.toolOut = (char *)hooks.bigAlloc(TOOL_OUT_CAP);
-  L.handle = (char *)hooks.bigAlloc(HANDLE_CAP);
   L.hist = (Link::Hist *)hooks.bigAlloc(sizeof(Link::Hist) * GPTLIVE_HISTORY_LINES);
   // Büyük tamponlar PSRAM'de (bigAlloc): iç RAM şifreli bağlantıya ve WiFi'ye kalsın
   L.caps = (Link::Caption *)hooks.bigAlloc(sizeof(Link::Caption) * Link::CAP_N);
   L.lineBuf = (char (*)[640])hooks.bigAlloc(sizeof(L.lineBuf[0]) * 2);
   L.frame = (int16_t *)hooks.bigAlloc(MIC_FRAME_BYTES);
-  if (!rx || !tx || !L.sysText || !L.backendBuf || !L.toolQ || !L.toolOut || !L.handle || !L.hist || !L.caps || !L.lineBuf || !L.frame) return false;
+  if (ON_KAYIT_MS > 0) L.onBuf = (int16_t *)hooks.bigAlloc((size_t)Link::ON_N * MIC_FRAME_BYTES);   // yoksa ön kayıt kapalı
+  if (!rx || !tx || !L.sysText || !L.backendBuf || !L.toolQ || !L.toolOut || !L.hist || !L.caps || !L.lineBuf || !L.frame) return false;
   L.sysText[0] = 0;
-  L.handle[0] = 0;
   L.lineBuf[0][0] = L.lineBuf[1][0] = 0;
   L.wsTas.basla(t, rx, WS_RX_BYTES, tx, WS_TX_BYTES, hooks.nowMs, hooks.rnd, hooks.idle, L.P->buildAudio);
   L.wsTas.usSaatKur(hooks.usNow);
@@ -2041,6 +2195,10 @@ bool linkBegin(WsTransport *t, const LinkHooks &hooks) {
 }
 
 void linkLoop() { L.loop(); }
+bool linkBostaDinle() {
+  if (L.state == LINK_IDLE && !L.reqWake) L.idleMic();
+  return L.reqWake || L.reqNote || L.reqSay || L.state != LINK_IDLE;
+}
 
 Tasima *linkTasimaKullan(Tasima *t) {
   if (L.state != LINK_IDLE) return nullptr;         // oturum sürerken değişmez
@@ -2079,7 +2237,8 @@ void linkButton() {
 }
 
 void linkNotify(const char *text) {
-  utf8Kopyala(L.noteBuf, sizeof(L.noteBuf), text);
+  if (L.reqNote) utf8Ekle(L.noteBuf, sizeof(L.noteBuf), "\n", text);   // önceki henüz alınmadı: ezilmesin (2.9.39)
+  else utf8Kopyala(L.noteBuf, sizeof(L.noteBuf), text);
   L.reqNote = true;
 }
 
@@ -2090,10 +2249,13 @@ void linkSay(const char *text) {
 
 void linkSetVerbose(bool on) { L.verbose = on; }
 void linkSetWakeEnabled(bool on) { L.wakeEnabled = on; }
+bool linkOnKayitta() { return L.onTopla; }
 void linkWakeRearm() { L.reqWakeRearm = true; }
 void linkSetHold(bool on) { L.hold = on; }
 void linkSetNetBusy(bool on) { L.netBusy = on; }
 void linkSetBargeIn(bool on) { L.bargeIn = on; }
+void linkSetKesmeModelde(bool on) { L.kesmeModelde = on; }
+bool linkKesmeModelde() { return L.kesmeModelde; }
 bool linkBargeIn() { return L.bargeIn; }
 void linkSetVoice(const char *voice) {
   L.voiceOv = voice;
@@ -2103,6 +2265,7 @@ const char *linkVoiceName() { return L.voiceName(); }
 void linkSetModel(const char *model) {
   L.modelOv = model;
   L.modelYedek = false;                 // kullanıcının seçimi: yedekten çık, sunucu yeniden denesin
+  L.voiceOff = L.eagerOff = false;      // eski modelin reddettiği ses ve atılganlık yenisinde geçerli olabilir (2.9.40)
 }
 bool linkModelYedekte() { return L.modelYedek; }
 void linkSetSpeechEagerness(const char *e) {
@@ -2113,6 +2276,15 @@ const char *linkSpeechEagerness() { return L.eagerName(); }
 bool linkVerbose() { return L.verbose; }
 LinkState linkState() { return L.state; }
 
+gecikme::Asama linkAsama() {
+  switch (L.state) {
+    case LINK_CONNECTING: return L.phase == Link::PH_SETUP ? gecikme::KURULUM : gecikme::BAGLANTI;
+    case LINK_LISTEN: return gecikme::DINLIYOR;
+    case LINK_THINK: return gecikme::DUSUNUYOR;
+    case LINK_SPEAK: return gecikme::KONUSUYOR;
+    default: return gecikme::UYKU;
+  }
+}
 uint32_t linkBackendSince() {
   uint32_t b = L.backendAt;
   if (!b || L.state == LINK_IDLE || L.since(L.now(), b) >= LINK_BACKEND_WAIT_MS) return 0;
@@ -2134,32 +2306,25 @@ uint32_t linkOlaySayaci() { return L.olaylar; }
 
 void linkPrintStats() {
   const TasimaSayac ts = L.tas->sayac();
-  if (L.P->fullDuplex) {
-    float live = L.bootSeconds + (L.sessOpen ? L.since(L.now(), L.sessStartAt) / 1000.0f : 0);
-    // Alım hızı (2.9.3): son satırdan beri gelen veri. 24 kHz akış gerçek zamanda ~62 KB/sn ister; altında kalırsa
-    // gelen ses gittikçe geride kalır (ping de büyür).
-    static uint32_t prevBytes = 0, prevAt = 0;
-    uint32_t nowMs = L.now(), rate = 0;
-    if (ts.alinanBayt < prevBytes) prevBytes = 0;                 // yeni bağlantı: sayaç baştan
-    if (prevAt && nowMs != prevAt) rate = (uint32_t)((uint64_t)(ts.alinanBayt - prevBytes) * 1000 / (nowMs - prevAt) / 1024);
-    prevBytes = ts.alinanBayt;
-    prevAt = nowMs;
-    logLine("[bağ] %s %s | tampon %u ms | alınan %u KB (%u KB/sn), %u mesaj (en büyük %u B) | giden %u çerçeve + %u sessizlik | gelen sessizlik %.0f sn (en yüksek seviye %u, eşik %u) | modele giden tepe %u (%u yüksek çerçeve) | ping %u ms, en çok %u (%u pong, %u kayıp) | tur %u | bekletme %u | taşma %u | mik taşma %u | geç gelen ses %u, Nova duraksaması %u | üst üste %u (model sustu %u, yankı %u) | ses %u kHz | bağlı kalınan %.1f dk (~%.2f $)",
-         L.P->name, linkStateName(), (unsigned)spkBufferedMs(), (unsigned)(ts.alinanBayt / 1024), (unsigned)rate,
-         (unsigned)ts.alinanMesaj, (unsigned)ts.enBuyukMesaj, (unsigned)L.sentFrames, (unsigned)L.silentFrames,
-         L.droppedSilentBytes / (2.0f * SPK_RATE),
-         (unsigned)L.silentMaxRms, (unsigned)L.outSilenceRms, (unsigned)L.txPeakMax, (unsigned)L.txLoudFrames,
-         (unsigned)ts.rttSon, (unsigned)ts.rttEnCok, (unsigned)ts.pong, (unsigned)ts.kayipYoklama, (unsigned)L.turns,
-         (unsigned)L.backpressure, (unsigned)spkOverflowCount(), (unsigned)(micDropCount() - L.micDropBase),
-         (unsigned)L.netLate, (unsigned)L.modelPauses,
-         (unsigned)L.overlaps, (unsigned)L.overlapStops, (unsigned)L.yankilar,
-         (unsigned)(gptlive::etkinHiz() / 1000), live / 60.0f, live / 60.0f * GPTLIVE_USD_PER_MIN);   // 2.9.34: 24 / 16 / 8 (G.711)
-    L.txPeakMax = L.txLoudFrames = 0;
-    L.tas->rttEnCokSifirla();
-    return;
-  }
-  logLine("[bağ] %s %s | tampon %u ms | alınan %u KB, %u mesaj (%u boş, en büyük %u B) | giden %u çerçeve | tur %u | bekletme %u | taşma %u | jeton %ld",
-       L.P->name, linkStateName(), (unsigned)spkBufferedMs(), (unsigned)(ts.alinanBayt / 1024), (unsigned)ts.alinanMesaj,
-       (unsigned)L.emptyMsgs, (unsigned)ts.enBuyukMesaj, (unsigned)L.sentFrames, (unsigned)L.turns, (unsigned)L.backpressure,
-       (unsigned)spkOverflowCount(), L.tokens);
+  float live = L.bootSeconds + (L.sessOpen ? L.since(L.now(), L.sessStartAt) / 1000.0f : 0);
+  // Alım hızı (2.9.3): son satırdan beri gelen veri. 24 kHz akış gerçek zamanda ~62 KB/sn ister; altında kalırsa
+  // gelen ses gittikçe geride kalır (ping de büyür).
+  static uint32_t prevBytes = 0, prevAt = 0;
+  uint32_t nowMs = L.now(), rate = 0;
+  if (ts.alinanBayt < prevBytes) prevBytes = 0;                 // yeni bağlantı: sayaç baştan
+  if (prevAt && nowMs != prevAt) rate = (uint32_t)((uint64_t)(ts.alinanBayt - prevBytes) * 1000 / (nowMs - prevAt) / 1024);
+  prevBytes = ts.alinanBayt;
+  prevAt = nowMs;
+  logLine("[bağ] %s %s | tampon %u ms | alınan %u KB (%u KB/sn), %u mesaj (en büyük %u B) | giden %u çerçeve + %u sessizlik | gelen sessizlik %.0f sn (en yüksek seviye %u, eşik %u) | modele giden tepe %u (%u yüksek çerçeve) | ping %u ms, en çok %u (%u pong, %u kayıp) | tur %u | bekletme %u | taşma %u | mik taşma %u | geri alınan kesme %u | geç gelen ses %u, Nova duraksaması %u | üst üste %u (model sustu %u, yankı %u) | ses %u kHz | bağlı kalınan %.1f dk (~%.2f $)",
+       L.P->name, linkStateName(), (unsigned)spkBufferedMs(), (unsigned)(ts.alinanBayt / 1024), (unsigned)rate,
+       (unsigned)ts.alinanMesaj, (unsigned)ts.enBuyukMesaj, (unsigned)L.sentFrames, (unsigned)L.silentFrames,
+       L.droppedSilentBytes / (2.0f * SPK_RATE),
+       (unsigned)L.silentMaxRms, (unsigned)L.outSilenceRms, (unsigned)L.txPeakMax, (unsigned)L.txLoudFrames,
+       (unsigned)ts.rttSon, (unsigned)ts.rttEnCok, (unsigned)ts.pong, (unsigned)ts.kayipYoklama, (unsigned)L.turns,
+       (unsigned)L.backpressure, (unsigned)spkOverflowCount(), (unsigned)(micDropCount() - L.micDropBase), (unsigned)L.tutGeri,
+       (unsigned)L.netLate, (unsigned)L.modelPauses,
+       (unsigned)L.overlaps, (unsigned)L.overlapStops, (unsigned)L.yankilar,
+       (unsigned)(gptlive::etkinHiz() / 1000), live / 60.0f, live / 60.0f * GPTLIVE_USD_PER_MIN);   // 2.9.34: 24 / 16 / 8 (G.711)
+  L.txPeakMax = L.txLoudFrames = 0;
+  L.tas->rttEnCokSifirla();
 }

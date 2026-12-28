@@ -51,6 +51,9 @@ struct NetOtaHooks {
 struct NetPanelHooks {
   size_t (*durum)(char *out, size_t cap) = nullptr;                                // JSON yazar, uzunluğu döner (0: yazılamadı)
   void (*arac)(const char *ad, const char *argsJson, char *out, size_t cap) = nullptr;
+  size_t (*hiz)(char *out, size_t cap) = nullptr;      // /hiz: gecikme ölçümleri (küçük, sık istenir; 2.9.38)
+  // /anahtar (POST): OpenAI anahtarını saklar; true: kart birazdan yeniden başlar. Anahtar kayda yazılmaz.
+  bool (*anahtar)(const char *a, char *out, size_t cap) = nullptr;
   // Teşhis kaydı (2.9.6): /kayit.wav?k=model|ham|ref|aec|hepsi. Dondur: örnek sayısı (0: kayıt yok).
   uint32_t (*kayitDondur)() = nullptr;
   size_t (*kayitOku)(int iz, uint32_t bas, int16_t *out, size_t n) = nullptr;   // iz -1: dört kanal yan yana

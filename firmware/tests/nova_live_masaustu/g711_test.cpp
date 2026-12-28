@@ -71,13 +71,6 @@ struct Sink : ModelSink {
     ses.insert(ses.end(), s, s + bytes / 2);
   }
   void onText(bool, const char *) override {}
-  void onGenerationComplete() override {}
-  void onTurnComplete() override {}
-  void onInterrupted() override {}
-  void onVoiceActivity(bool, int32_t) override {}
-  void onGoAway(int) override {}
-  void onResume(const char *, bool) override {}
-  void onUsage(long) override {}
   void onError(const char *) override {}
   void onOther(const char *, const char *, size_t) override {}
 };
@@ -168,7 +161,7 @@ int main(int argc, char **argv) {
     c.systemText = "deneme";
     size_t n = gptlive::buildSetup(out, sizeof(out), c);
     std::string s(out, n);
-    CHECK(s.find("\"audio/pcmu\"") != std::string::npos && s.find("\"rate\"") == std::string::npos, "kurulum: %s", s.c_str());
+    CHECK(s.find("\"audio/pcmu\"") != std::string::npos && s.find("\"rate\":8000") != std::string::npos, "kurulum: %s", s.c_str());
     // Giden: 1 kHz sinüs, 80 ms (1280 örnek, 16 kHz) -> 640 µ-law bayt -> 856 base64 karakter
     int16_t mic[1280];
     for (int i = 0; i < 1280; i++) mic[i] = (int16_t)lrintf(8000.0f * sinf(2 * 3.14159265f * 1000.0f * i / 16000.0f));

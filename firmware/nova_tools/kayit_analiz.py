@@ -178,6 +178,7 @@ def oturum_ozeti(ot):
     rtc = {'durumlar': [], 'akislar': []}
     ekran_st, takilmalar = [], []        # 2.9.29: [ekran] 5 sn'lik satırlar, [ekran] takıldı
     gorevler = []                        # 2.9.30: [görev] satırları (boş0, boş1, {ad: (pay, çekirdek)})
+    eski_ilk_ses = any(s.startswith('[gptlive] <- ilk ses') for _, s in L)
     for i, (t, s) in enumerate(L):
         if s.startswith('[gptlive] bağlandı'):
             o['baglanma'] = sayi(r'\((\d+) ms\)', s, int)
@@ -214,6 +215,8 @@ def oturum_ozeti(ot):
                 'fark': sayi(r'yazı->ses ([+-]?\d+) ms', s, int),
             }
             akislar.append(ak)
+            if not eski_ilk_ses and ak['ses']:              # 2.9.37: ayrı '<- ilk ses' satırı yok
+                ilk_ses.append(ak['ses'])
         elif s.startswith('[rtc] '):
             if 'oturum hazır (' in s:
                 rtc['hazir'] = {

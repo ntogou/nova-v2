@@ -83,7 +83,7 @@ bool Motor::kur(const Model &m, void *(*al)(size_t), void (*ver)(void *), uint32
   on_ = on;
   Cozucu *c = new (std::nothrow) Cozucu;
   if (!c || !islemler(*c)) {
-    delete c;
+    ::delete c;
     hata_ = "TFLite işlemleri eklenemedi";
     kaldir();
     return false;
@@ -139,7 +139,7 @@ void Motor::kaldir() {
   delete (tflite::MicroInterpreter *)yorumlayici_;
   yorumlayici_ = nullptr;
   degiskenler_ = nullptr;                 // değişken alanının içinde; ayrıca bırakılmaz
-  delete (Cozucu *)cozucu_;
+  ::delete (Cozucu *)cozucu_;             // sınıfın kendi silmesi TFLM'de boş (TF_LITE_STATIC_MEMORY): 732 B iç RAM sızıyordu (2.9.40)
   cozucu_ = nullptr;
   if (on_) {
     FrontendFreeStateContents((FrontendState *)on_);

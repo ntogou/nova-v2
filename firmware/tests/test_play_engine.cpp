@@ -158,6 +158,28 @@ int main() {
     CHECK(r.countValue(1000) > RATE / 5, "kazanç uygulanmadı");
   }
 
+  printf("10) cevabın ortasında boşalınca az sesle sürer, yeni cevap ön tamponu bekler (2.9.41)\n");
+  for (int yeniden : {0, 130}) {
+    Rig r;
+    r.e.setPrebuf(48 * 230);
+    r.e.setYeniden(48 * yeniden);
+    r.feed(200, 1000);
+    r.run(100);
+    CHECK(r.starts == 0, "ön tampon dolmadan başladı");
+    r.feed(100, 1000);
+    r.run(500);                       // 300 ms çalındı, tampon boşaldı
+    CHECK(r.starts == 1 && r.e.underrunCount() == 1, "boşalma sayılmadı");
+    r.e.setPrebuf(48 * 380);          // ağ gecikti: ön tampon büyüdü
+    r.feed(200, 2000);
+    r.run(150);
+    CHECK((r.countValue(2000) > 0) == (yeniden > 0), yeniden ? "az sesle sürmedi" : "ayar kapalıyken ön tamponu beklemedi");
+    r.e.flush();
+    r.run(50);
+    r.feed(200, 3000);
+    r.run(100);
+    CHECK(r.countValue(3000) == 0, "yeni cevap ön tamponu beklemedi");
+  }
+
   if (failures == 0) printf("\nTüm testler geçti.\n");
   else printf("\n%d hata.\n", failures);
   return failures ? 1 : 0;

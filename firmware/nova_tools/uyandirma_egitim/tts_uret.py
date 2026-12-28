@@ -66,6 +66,8 @@ def main():
     torch.set_num_threads(2)
     model = torch.load(k.model, weights_only=False)
     model.eval()
+    if torch.cuda.is_available():          # generate_audio girdileri kendiliğinden ekran kartına taşır
+        model.cuda()
     cfg = json.load(open(k.model + ".json", encoding="utf-8"))
     harita, hz, nsp = cfg["phoneme_id_map"], cfg["audio"]["sample_rate"], cfg["num_speakers"]
     satirlar = [s.strip() for s in open(k.metin, encoding="utf-8") if s.strip() and not s.startswith("#")]
@@ -85,7 +87,7 @@ def main():
             ses, fs = generate_audio(model, s1, s2, ids, random.random(), random.uniform(*k.gurultu),
                                      random.uniform(*k.sure), random.uniform(*k.hiz), None)
         for i in range(b):
-            son = int(fs[i].flatten().sum().item())
+            son = int(fs[i].cpu().flatten().sum().item())
             ses[i, 0, son + 1:] = 0
         a16 = audio_float_to_int16(ses.cpu().numpy())
         for i in range(b):

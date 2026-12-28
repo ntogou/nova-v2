@@ -3,7 +3,7 @@
 Kullanım: egit.py <çıktı klasörü> <adımlar, ör. 12000,4000> [öğrenme hızları, ör. 0.001,0.0002]"""
 import os, sys, subprocess, yaml
 from pathlib import Path
-O = Path(os.environ.get('NOVA_UYANMA', Path.home() / 'nova_uyanma')) / 'ozellik'
+O = Path(os.environ.get('NOVA_UYANMA', Path.home() / 'nova_uyanma')) / os.environ.get('NOVA_OZELLIK', 'ozellik')
 cikti = sys.argv[1]
 adimlar = [int(x) for x in sys.argv[2].split(',')]
 hizlar = [float(x) for x in (sys.argv[3].split(',') if len(sys.argv) > 3 else ['0.001'] * len(adimlar))]
@@ -21,7 +21,7 @@ if var('poz_aksan'):
     f.append({"features_dir": str(O / 'poz_aksan'), "sampling_weight": 1.0, "penalty_weight": 1.0, "truth": True,
               "truncation_strategy": "truncate_start", "type": "mmap"})
 if var('poz_gercek'):
-    f.append({"features_dir": str(O / 'poz_gercek'), "sampling_weight": 1.5, "penalty_weight": 1.5, "truth": True,
+    f.append({"features_dir": str(O / 'poz_gercek'), "sampling_weight": float(os.environ.get("GERCEK_AGIRLIK", "1.5")), "penalty_weight": 1.5, "truth": True,
               "truncation_strategy": "truncate_start", "type": "mmap"})
 if var('neg_konusma'):
     f.append({"features_dir": str(O / 'neg_konusma'), "sampling_weight": 10.0, "penalty_weight": 1.0, "truth": False,
@@ -37,6 +37,17 @@ if var('neg_gercek'):
               "truncation_strategy": "random", "type": "mmap"})
 if var('ortam_test'):
     f.append({"features_dir": str(O / 'ortam_test'), "sampling_weight": 0.0, "penalty_weight": 1.0, "truth": False,
+              "truncation_strategy": "split", "type": "mmap"})
+# 2.9.38: microWakeWord'ün hazır negatif özellikleri (gerçek konuşma, müzik, ev gürültüsü; huggingface kahrendt/microwakeword).
+# $NOVA_UYANMA/hazir_negatif altına açılmışsa kullanılır; dinner_party_eval_kisa
+# (ambiyans_kes.py) eğitim sırasında saatte yanlış uyanmayı ölçer, eğitime girmez.
+H = O.parent / 'hazir_negatif'
+for ad, agirlik in (('speech', 10.0), ('dinner_party', 10.0), ('no_speech', 5.0)):
+    if (H / ad).exists():
+        f.append({"features_dir": str(H / ad), "sampling_weight": agirlik, "penalty_weight": 1.0, "truth": False,
+                  "truncation_strategy": "random", "type": "mmap"})
+if (H / 'dinner_party_eval_kisa').exists():
+    f.append({"features_dir": str(H / 'dinner_party_eval_kisa'), "sampling_weight": 0.0, "penalty_weight": 1.0, "truth": False,
               "truncation_strategy": "split", "type": "mmap"})
 c = {"window_step_ms": 10, "train_dir": cikti, "features": f,
      "training_steps": adimlar, "positive_class_weight": [1] * n, "negative_class_weight": [20] * n,

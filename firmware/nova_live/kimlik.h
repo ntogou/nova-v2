@@ -13,4 +13,6 @@ const char *kimlikSsid();
 const char *kimlikPass();
 const char *kimlikKey();
 const char *kimlikPanel();
+// OpenAI anahtarını saklar (panelden, 2.9.38). Yeniden başlayınca geçerli. false: biçim uygun değil ya da yazılamadı.
+bool kimlikAnahtarYaz(const char *anahtar);
 const char *kimlikKisisel();     // yoksa ""

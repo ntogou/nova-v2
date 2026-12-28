@@ -58,6 +58,7 @@ class TasimaRtc : public Tasima {
 
   bool baglantiHatasi() const override;
   bool sessizlikSeyrelt() const override { return false; }
+  int onKayitAralikMs() const override { return 80; }
   int onTamponMs() const override;
 
  private:

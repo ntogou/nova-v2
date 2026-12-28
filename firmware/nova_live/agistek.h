@@ -11,7 +11,14 @@ size_t chunkCoz(char *p, size_t len);
 // Ham HTTP cevabını ayırır: durum kodu (yoksa -1), gövdenin başı ve uzunluğu. Parçalıysa çözer.
 int httpAyir(char *ham, size_t len, char **govde, size_t *govdeLen);
 
+// Hata ağdan mı geldi (2.9.40)? DNS/TCP kurulamadı, zaman aşımı, kopma: bunlar bellek düzenini değiştirmez. Eskiden internet
+// kesikken üç deneme, kart yeniden başlayana kadar iç RAM düzenine düşürüyordu.
+static inline bool tlsAgHatasi(bool tcpKuruldu, int kod) { return !tcpKuruldu || kod >= -0x100 || kod == -0x7280; }
+
 #ifndef NOVA_HOST_TEST
+// İstek beklerken sürekli çağrılır (2.9.39); true dönerse istek yarıda bırakılır, -1 döner ve httpsKesildi() true olur.
+extern bool (*httpsBekleme)();
+bool httpsKesildi();
 // yontem: "GET" ya da "POST"; ekBasliklar: "Ad: değer\r\n" satırları (yoksa nullptr).
 // Cevap buf'a yazılır (cap'i aşan kısım atılır). Durum kodunu döner; bağlantı kurulamazsa -1 (hata'da sebep).
 int httpsIstek(const char *host, const char *yontem, const char *yol, const char *ekBasliklar, const char *govde,

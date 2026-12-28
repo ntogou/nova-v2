@@ -21,7 +21,9 @@ void uiText(const char *who, const char *text, bool fresh);
 void uiClearText();
 
 void uiSetBrightness(int percent);
-int  uiGetBrightness();
+// İki kişi rengi (2.9.38, 0xRRGGBB): ekran ve LED aynı çifti kullanır. Hemen geçerli.
+void uiSetRenk(uint32_t sen, uint32_t nova);
+void uiRenk(uint32_t *sen, uint32_t *nova);
 void uiSetOta(int percent);
 void uiSetBootHint(bool on);               // uyandırma sözü kapalı: uykuda "BOOT'a bas" yazar
 void uiSetLink(bool wifiUp, int rssi);

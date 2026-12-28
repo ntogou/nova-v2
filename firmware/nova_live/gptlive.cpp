@@ -330,11 +330,11 @@ size_t buildSetup(char *out, size_t cap, const ModelConfig &c) {
     JsonObject a = s["audio"].to<JsonObject>();
     // Giriş ve çıkış aynı biçimde, mono 16 bit. 16 kHz: ağda 24 kHz'in 2/3'ü kadar veri (2.8.8).
     if (sesHizi == 8000) {
-      a["format"]["type"] = "audio/pcmu";                  // G.711 µ-law; hız sabit 8000 Hz (API başvurusu)
+      a["format"]["type"] = "audio/pcmu";                  // G.711 µ-law, 8000 Hz
     } else {
       a["format"]["type"] = "audio/pcm";
-      a["format"]["rate"] = sesHizi;
     }
+    a["format"]["rate"] = sesHizi;                         // pcmu'da da zorunlu (22 Aralık: sunucu yoksa reddediyor)
     if (c.level <= 2 && c.voice && *c.voice) a["output"]["voice"] = c.voice;
     if (c.level <= 1 && c.history && c.historyCount > skip) {
       JsonArray in = s["input"].to<JsonArray>();
@@ -393,44 +393,29 @@ size_t buildSetup(char *out, size_t cap, const ModelConfig &c) {
 size_t buildAudio(char *out, size_t cap, const int16_t *pcm16k, size_t samples) {
   static const char PRE[] = "{\"type\":\"session.input_audio.append\",\"audio\":\"";
   static const char POST[] = "\"}";
+  const uint8_t *ses = (const uint8_t *)pcm16k;             // 16 kHz: mikrofon olduğu gibi (ESP32 ve x86 küçük uçlu)
+  size_t bayt = samples * 2;
   if (sesHizi == 8000) {                                    // G.711: 16 -> 8 kHz (süzgeçli), µ-law
     if ((samples & 1) || samples > TX8_N || !psLazy(tx8, TX8_N / 2) || !psLazy(txU, TX8_N / 2)) return 0;
-    size_t m = dec8.process(pcm16k, samples, tx8);
-    size_t need = sizeof(PRE) - 1 + 4 * ((m + 2) / 3) + sizeof(POST) - 1;
-    if (need + 1 > cap) return 0;
-    for (size_t i = 0; i < m; i++) txU[i] = g711::kodla(tx8[i]);
-    size_t o = sizeof(PRE) - 1;
-    memcpy(out, PRE, o);
-    o += b64Encode(txU, m, out + o);
-    memcpy(out + o, POST, sizeof(POST) - 1);
-    o += sizeof(POST) - 1;
-    out[o] = 0;
-    return o;
+    bayt = samples / 2;
+  } else if (sesHizi != 16000) {                            // 24 kHz
+    if ((samples & 1) || samples * 3 / 2 > UP24_N || !psLazy(up24, UP24_N)) return 0;
+    bayt = samples * 3;
   }
-  if (sesHizi == 16000) {                                   // mikrofon zaten 16 kHz: olduğu gibi gider
-    size_t bytes = samples * 2;
-    size_t need = sizeof(PRE) - 1 + 4 * ((bytes + 2) / 3) + sizeof(POST) - 1;
-    if (need + 1 > cap) return 0;
-    size_t o = sizeof(PRE) - 1;
-    memcpy(out, PRE, o);
-    o += b64Encode((const uint8_t *)pcm16k, bytes, out + o);
-    memcpy(out + o, POST, sizeof(POST) - 1);
-    o += sizeof(POST) - 1;
-    out[o] = 0;
-    return o;
+  if (sizeof(PRE) - 1 + 4 * ((bayt + 2) / 3) + sizeof(POST) > cap) return 0;
+  if (sesHizi == 8000) {
+    bayt = dec8.process(pcm16k, samples, tx8);
+    for (size_t i = 0; i < bayt; i++) txU[i] = g711::kodla(tx8[i]);
+    ses = txU;
+  } else if (sesHizi != 16000) {
+    up.process(pcm16k, samples, up24);
+    ses = (const uint8_t *)up24;
   }
-  if ((samples & 1) || samples * 3 / 2 > UP24_N || !psLazy(up24, UP24_N)) return 0;
-  size_t bytes = samples * 3 / 2 * 2;
-  size_t need = sizeof(PRE) - 1 + 4 * ((bytes + 2) / 3) + sizeof(POST) - 1;
-  if (need + 1 > cap) return 0;
-  up.process(pcm16k, samples, up24);
   size_t o = sizeof(PRE) - 1;
   memcpy(out, PRE, o);
-  o += b64Encode((const uint8_t *)up24, bytes, out + o);    // ESP32 ve x86 küçük uçlu: PCM olduğu gibi gider
-  memcpy(out + o, POST, sizeof(POST) - 1);
-  o += sizeof(POST) - 1;
-  out[o] = 0;
-  return o;
+  o += b64Encode(ses, bayt, out + o);
+  memcpy(out + o, POST, sizeof(POST));                      // sondaki 0 dahil
+  return o + sizeof(POST) - 1;
 }
 
 // Yazılı soru: bu modelde yazıyla kullanıcı mesajı yollanmaz; o anki bağlama bir not eklenir.
@@ -639,12 +624,11 @@ static size_t pHeaders(char *out, size_t cap, const char *key) {
   int n = snprintf(out, cap, "Authorization: Bearer %s\r\n", key);
   return n > 0 && (size_t)n < cap ? (size_t)n : 0;
 }
-static size_t pMicPause(char *, size_t) { return 0; }     // mikrofon kapanınca sessizlik akar; ayrı mesaj gerekmez
 
 const Provider *provider() {
   static const Provider P = {
-    "gptlive", "GPT-Live", 3, false, true, true,
-    pPath, pHeaders, reset, buildSetup, buildAudio, buildText, pMicPause, buildInterrupt, handle, buildClose, buildPending,
+    "gptlive", "GPT-Live", 3,
+    pPath, pHeaders, reset, buildSetup, buildAudio, buildText, buildInterrupt, handle, buildClose, buildPending,
     buildToolResult, buildContinue, buildNote, setLowRate, lowRate, rxKat2,
   };
   return &P;

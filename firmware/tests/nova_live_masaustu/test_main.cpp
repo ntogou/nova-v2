@@ -8,6 +8,7 @@
 #include "tasima.h"
 #include "rtc_govde.h"
 #include "play_engine.h"
+#include "sozkesme.h"
 #include "uyanma_ornek.h"
 #include "ees475_kosucu.h"
 #include <math.h>
@@ -36,6 +37,8 @@ struct FakeServer : WsTransport {
   int opens = 0, audioMsgs = 0, setups = 0;
   uint32_t firstAudioAt = 0;
   int pings = 0, lastRate = 0;
+  bool beklet = false;                 // 2.9.37: session.started gecikir (startYolla ile gönderilir)
+  void startYolla() { push("{\"type\":\"session.started\",\"session\":{\"id\":\"s1\"}}"); }
   bool noPong = false;                 // ağ tıkalı: ping gider, pong gelmez
   // 2.9.35: kurulum bu yazıyı içeriyorsa session.started yerine rejectWith (error olayı) döner; tek seferlik
   std::string rejectIf, rejectWith;
@@ -57,7 +60,7 @@ struct FakeServer : WsTransport {
       {
         // Ses hızı: normalde GPTLIVE_AUDIO_RATE, kötü ağ kipinde 16000 (2.9.8)
         lastRate = m.find("\"rate\":16000") != std::string::npos ? 16000 : m.find("\"rate\":24000") != std::string::npos ? 24000
-                 : m.find("\"audio/pcmu\"") != std::string::npos ? 8000 : 0;   // 2.9.34: G.711
+                 : m.find("\"rate\":8000") != std::string::npos && m.find("\"audio/pcmu\"") != std::string::npos ? 8000 : 0;
         CHECK(lastRate != 0, "kurulumda ses hizi yok");
       }
       if (!rejectIf.empty() && m.find(rejectIf) != std::string::npos) {
@@ -66,7 +69,7 @@ struct FakeServer : WsTransport {
         push(rejectWith);
         return;
       }
-      push("{\"type\":\"session.started\",\"session\":{\"id\":\"s1\"}}");
+      if (!beklet) startYolla();
       return;
     }
     if (m.find("\"type\":\"session.close\"") != std::string::npos) {
@@ -149,6 +152,9 @@ static bool fakeWakeFeed(const int16_t *, size_t n) {
   return false;
 }
 static uint32_t fakeChime() { chimes++; chimeAt = fakeNow; return 140; }
+static int wakeChimes = 0;
+static uint32_t wakeChimeAt = 0, wakeChimeSure = 140;
+static uint32_t fakeWakeChime() { wakeChimes++; wakeChimeAt = fakeNow; return wakeChimeSure; }
 static void fakeBeforeConnect() { armedAtConnect = armed; connects++; }
 static uint32_t hookNow() { return fakeNow; }
 static uint32_t hookRnd() { return 12345; }
@@ -189,6 +195,7 @@ static bool runUntil(LinkState s, uint32_t ms) {
   }
   return linkState() == s;
 }
+extern std::string ekranNova;
 static bool logHas(const char *s) { return Serial.all.find(s) != std::string::npos; }
 static size_t logCount(const char *s) {
   size_t n = 0;
@@ -275,6 +282,7 @@ static size_t textsWith(const char *k, size_t from = 0) {
 // Yankı silme kancaları (araya girme)
 extern int spkFlushes;
 extern int spkSoftFlushes;
+extern int spkHolds, spkResumes;
 extern int spkLastFadeMs;
 extern int fakePrebuf;
 extern uint32_t fakeBufferedMs;
@@ -284,6 +292,8 @@ extern bool fakePlayStart;
 extern bool fakeIsPlaying;
 extern uint32_t fakeMicDrops;
 extern int16_t fakeMicAmp;
+extern int micDerinAc, micDerinKapa;
+extern bool micDerin;
 static bool echoOn = false, echoWorks = true;
 static int echoOnCalls = 0, echoOffCalls = 0;
 static void fakeEchoCancel(bool on) { if (on) echoOnCalls++; else echoOffCalls++; echoOn = on; }
@@ -331,13 +341,14 @@ int main() {
   LinkHooks h;
   h.testKipi = tkKipi; h.testSes = tkSes; h.testOlay = tkOlay; h.usNow = eesUs;
   h.nowMs = hookNow; h.rnd = hookRnd; h.idle = hookIdle; h.systemText = hookSys; h.bigAlloc = hookAlloc;
-  h.wakeArm = fakeWakeArm; h.wakeFeed = fakeWakeFeed; h.readyChime = fakeChime; h.beforeConnect = fakeBeforeConnect;
+  h.wakeArm = fakeWakeArm; h.wakeFeed = fakeWakeFeed; h.readyChime = fakeChime; h.wakeChime = fakeWakeChime; h.beforeConnect = fakeBeforeConnect;
   h.usage = fakeUsage;
   h.idleAudio = fakeIdleAudio; h.wakeCountOnly = fakeWakeCountOnly;
   h.echoCancel = fakeEchoCancel; h.echoActive = fakeEchoActive;
   h.toolsJson = TEST_TOOLS; h.tool = fakeTool; h.heard = fakeHeard; h.line = fakeLine; h.backendText = fakeBackend;
   CHECK(linkBegin(&srv, h), "linkBegin");
   linkSetNetUp(true);
+  linkSetVerbose(true);                // testler ayrıntılı kaydın satırlarına bakıyor
   linkSetMicOk(true);
 
   printf("== 1) uykuda motor kurulur ve ses alır\n");
@@ -351,6 +362,7 @@ int main() {
   CHECK(logHas("\"Hey Nova\" duyuldu (açılıştan beri 1. kez)"), "uyanma satiri yok");
   CHECK(!armedAtConnect && connects == 1 && disarmCalls == 1, "baglanirken motor kurulu (bagl %d, kaldirma %d)", connects, disarmCalls);
   CHECK(srv.setups == 1 && chimes == 1, "kurulum %d, hazir sesi %d", srv.setups, chimes);
+  CHECK(wakeChimes == 1 && wakeChimeAt < chimeAt, "uyanma sesi %d", wakeChimes);
   int feedsAtListen = feeds;
   run(1000);
   CHECK(srv.audioMsgs > 0 && srv.firstAudioAt >= chimeAt + 190, "ilk ses %u ms sonra gitti (hazir sesi %u)", srv.firstAudioAt - chimeAt, chimeAt);
@@ -719,11 +731,11 @@ int main() {
   printf("== 18) bildirim: uykudayken oturum açılır, not modele gider\n");
   run(WAKE_HOLDOFF_MS + 300);
   tx0 = srv.texts.size();
-  int ch0 = chimes;
+  int ch0 = chimes, uy0 = wakeChimes;
   linkNotify("Zamanlayıcı çaldı: çay. Kullanıcıya kısaca söyle.");
   CHECK(runUntil(LINK_LISTEN, 4000), "bildirimde baglanmadi (%s)", linkStateName());
   run(800);
-  CHECK(chimes == ch0 + 1, "hazir sesi");
+  CHECK(chimes == ch0 + 1 && wakeChimes == uy0, "hazir sesi / bildirimde uyanma sesi");
   CHECK(textsWith("\"session.instructions.append\"", tx0) == 1 && textsWith("Zamanlayıcı çaldı: çay.", tx0) == 1, "not gitmedi");
   CHECK(logHas("[bildirim] Zamanlayıcı çaldı: çay."), "bildirim satiri yok");
   // Oturum açıkken gelen bildirim hemen gider
@@ -761,16 +773,64 @@ int main() {
     run(350);                                           // akış durdu: 350 ms hiç parça gelmedi
     fakeUnderruns++;                                    // hoparlör tamponu boşaldı
     novaSpeaks(300);                                    // ses geç geldi
-    CHECK(fakePrebuf == GPTLIVE_PREBUF_MS + 150 && logHas("ön tampon 450 ms"), "on tampon buyumedi: %d", fakePrebuf);
+    CHECK(fakePrebuf == GPTLIVE_PREBUF_MS + 150 && logHas((std::string("ön tampon ") + std::to_string(GPTLIVE_PREBUF_MS + 150) + " ms").c_str()), "on tampon buyumedi: %d", fakePrebuf);
     for (int k = 0; k < 4; k++) { run(300); fakeUnderruns++; novaSpeaks(200); }
     CHECK(fakePrebuf == GPTLIVE_PREBUF_MAX_MS, "ust sinir: %d", fakePrebuf);
     run(4000);
+    // 2.9.37: takılmadan biten cevaplardan sonra geri küçülür, tabanın altına inmez
+    int tb0 = fakePrebuf;
+    for (int k = 0; k < GPTLIVE_PREBUF_IYI_TUR; k++) { novaSpeaks(600); run(2500); }
+    CHECK(fakePrebuf < tb0, "ag duzelince on tampon kuculmedi: %d", fakePrebuf);
+    for (int k = 0; k < 6 * GPTLIVE_PREBUF_IYI_TUR; k++) { novaSpeaks(600); run(2500); }
+    CHECK(fakePrebuf == GPTLIVE_PREBUF_MS, "tabana donmedi: %d", fakePrebuf);
+    // 1,5 sn'lik kopuş: tampon örtemez, büyümez
+    novaSpeaks(400);
+    fakeUnderruns++;
+    run(850);
+    novaSpeaks(300);
+    CHECK(fakePrebuf == GPTLIVE_PREBUF_MS, "uzun kopusta on tampon buyudu: %d", fakePrebuf);
+    run(3000);
     linkSleep();
     CHECK(runUntil(LINK_IDLE, 3000), "uyumadi");
     run(WAKE_HOLDOFF_MS + 300);
     linkWake();
     CHECK(runUntil(LINK_LISTEN, 4000), "baglanmadi");
     CHECK(fakePrebuf == GPTLIVE_PREBUF_MS, "yeni oturumda sifirlanmadi: %d", fakePrebuf);
+    linkSleep();
+    CHECK(runUntil(LINK_IDLE, 3000), "uyumadi");
+  }
+
+  printf("== 20d) 100 ms'lik paket 64 + 36 ms çözülür: ses hangi parçada başlarsa başlasın 3. pakette çalınır\n");
+  for (int ilk : {3072, 1728}) {
+    static uint8_t ring[48 * 2000];
+    static uint8_t ses[4800];
+    memset(ses, 0x10, sizeof(ses));
+    int16_t st[480], mo[240];
+    PlayEngine e;
+    e.init(ring, sizeof(ring), 240, (size_t)48 * GPTLIVE_PREBUF_MS);
+    e.write(ses, ilk == 3072 ? 4800 : 1728);
+    e.write(ses, 4800);
+    e.renderBlock(st, mo, 0);
+    CHECK(!e.takeStart(), "2. pakette basladi (ilk parca %d)", ilk);
+    e.write(ses, 4800);
+    e.renderBlock(st, mo, 10);
+    CHECK(e.takeStart(), "3. pakette baslamadi (ilk parca %d)", ilk);
+  }
+
+  printf("== 20e) 240 ms'lik ağ boşluğu da ağ sayılır, ön tampon büyür\n");
+  {
+    extern uint32_t fakeUnderruns;
+    extern int fakePrebuf;
+    run(WAKE_HOLDOFF_MS + 300);
+    linkWake();
+    CHECK(runUntil(LINK_LISTEN, 4000), "baglanmadi");
+    run(800);
+    novaSpeaks(400);
+    run(130);                                           // novaSpeaks'in son 100 ms'siyle ~230 ms boşluk
+    fakeUnderruns++;
+    novaSpeaks(300);
+    CHECK(fakePrebuf == GPTLIVE_PREBUF_MS + 150, "240 ms bosluk model duraksamasi sayildi: %d", fakePrebuf);
+    run(4000);
     linkSleep();
     CHECK(runUntil(LINK_IDLE, 3000), "uyumadi");
   }
@@ -821,7 +881,7 @@ int main() {
     liveTurn("Görüşmek için erken mi", "Görüşürüz demek için daha erken bence, anlat bakalım ne oldu?");
     run(4000);
     CHECK(linkState() != LINK_IDLE && logCount("Nova vedalaştı") == v0, "ortadaki gorusuruz kapatti (%s)", linkStateName());
-    liveTurn("Sağ ol, teşekkürler", "Rica ederim, yardımcı olabildiğime çok sevindim. İyi uykular, görüşürüz.");
+    liveTurn("Tamam, ben artık yatayım", "İyi yaparsın, yarın uzun bir gün olacak. İyi uykular, görüşürüz.");
     CHECK(runUntil(LINK_IDLE, 5000), "sonundaki gorusuruz kapatmadi (%s)", linkStateName());
     CHECK(logCount("Nova vedalaştı") == v0 + 1, "Nova veda satiri yok");
   }
@@ -853,6 +913,16 @@ int main() {
     run(1500);
     liveTurn("Tamam görüşürüz", "Görüşürüz.");
     CHECK(runUntil(LINK_IDLE, 5000), "veda kapatmadi (%s)", linkStateName());
+    // c2) 2.9.41: Nova teşekkürden sonra vedalaştı, oturum açık kaldı, sessizlikte kapandı: geçmiş vedayla bitiyor, not gider
+    ac();
+    run(1500);
+    liveTurn("Sağ ol", "Rica ederim. Görüşürüz.");
+    run(4000);
+    CHECK(linkState() == LINK_LISTEN && logHas("sen vedalaşmadın"), "tesekkur kapatti (%s)", linkStateName());
+    CHECK(runUntil(LINK_IDLE, LINK_VEDA_KAPANIS_MS + 1500), "kisa kapanis olmadi (%s)", linkStateName());
+    ac();
+    CHECK(srv.lastSetup.find(NOT) != std::string::npos, "Nova'nin vedasindan sonra not gitmedi");
+    uyut();
     // d) sunucu developer mesajını reddederse yalnızca not bırakılır, geçmiş kalır
     srv.rejectIf = NOT;
     srv.rejectWith = "{\"type\":\"error\",\"error\":{\"code\":\"invalid_value\",\"message\":\"Invalid role: developer\",\"param\":\"session.input\"}}";
@@ -862,6 +932,71 @@ int main() {
           "not reddinde gecmis de gitti (ret %d)", srv.rejects);
     CHECK(!logHas("geçmişsiz deneniyor"), "gecmis birakildi");
     uyut();
+  }
+
+  printf("== 21c) 2.9.41: Nova'nın vedası yalnız kullanıcı da bitirmek istediyse kapatır\n");
+  {
+    auto ac = [&]() { run(WAKE_HOLDOFF_MS + 300); Serial.all.clear(); linkWake(); CHECK(runUntil(LINK_LISTEN, 6000), "baglanmadi (%s)", linkStateName()); run(1500); };
+    auto uyut = [&]() { linkSleep(); CHECK(runUntil(LINK_IDLE, 3000), "uyumadi"); };
+    const struct { const char *sen, *nova; bool kapanir; } T[] = {
+        {"Sağ ol, tarif çok işime yaradı", "Rica ederim, afiyet olsun. Görüşürüz.", false},
+        {"Teşekkürler", "Görüşürüz.", false},
+        {"Merhaba", "Görüşürüz.Merhaba, buradayım.", false},
+        {"Bayağı güzel anlattın", "Sevindim. Görüşürüz.", false},          // "bay" ile başlar ama veda değil
+        {"Şimdi kapatabilirsin", "Görüşürüz.", true},
+        {"Tamam kapatartık", "Tamam. Görüşürüz.", true},                    // döküm kelimeleri birleştirdi
+        {"Tamam bay", "Görüşürüz.", true},
+        {"Sus", "Görüşürüz.", true},                                        // "sus" tek başına bekletir ama Nova vedalaştıysa kapanır
+        {"Hadi eyvallah", "Görüşürüz.", true},
+        {"Gitmem lazım", "Tamam, görüşürüz.", true},
+        {"Yatıcam ben", "İyi uykular, görüşürüz.", true},
+        {"Bu kadar yeter bugünlük", "Görüşürüz.", true},
+        {"Ödevi bitirdim, sağ ol", "Kolay gelsin, görüşürüz.", false},
+        {"Ekiple görüştüm bugün", "İyi olmuş. Görüşürüz.", false},
+        {"Ben artık gideyim", "Güle güle, görüşürüz.", true},
+        {"Bu akşamlık bu kadar kayıt yeter bence yarın devam ederiz hadi görüşürüz", "Görüşürüz.", true},   // 7 kelimeden uzun
+    };
+    for (auto &t : T) {
+      ac();
+      liveTurn(t.sen, t.nova);
+      bool kapandi = runUntil(LINK_IDLE, 5000);
+      CHECK(kapandi == t.kapanir, "\"%s\" -> \"%s\": %s", t.sen, t.nova, kapandi ? "kapandi" : "kapanmadi");
+      if (!kapandi) uyut();
+    }
+    // Kullanıcı hiç konuşmadı, Nova kendiliğinden vedalaştı: açık kalır, dinler; konuşulmazsa kısa kapanış kapatır
+    ac();
+    srv.push("{\"type\":\"session.output_transcript.delta\",\"delta\":\"Görüşürüz.\"}");
+    srv.push("{\"type\":\"session.output_audio.delta\",\"delta\":\"" + loudAudio(300) + "\"}");
+    run(3000);
+    CHECK(linkState() == LINK_LISTEN, "sozsuz veda kapatti (%s)", linkStateName());
+    CHECK(runUntil(LINK_IDLE, LINK_VEDA_KAPANIS_MS), "kisa kapanis olmadi (%s)", linkStateName());
+    // Noktasız veda da kısa sürede kapanır (25 sn beklemez); o arada konuşulursa sürer
+    ac();
+    liveTurn("Sağ ol", "Rica ederim, görüşürüz");
+    CHECK(runUntil(LINK_LISTEN, 4000), "cevap bitmedi");
+    CHECK(runUntil(LINK_IDLE, LINK_VEDA_KAPANIS_MS + 1500), "noktasiz veda acik kaldi (%s)", linkStateName());
+    ac();
+    liveTurn("Sağ ol", "Rica ederim. Görüşürüz.");
+    run(4000);
+    liveTurn("Kapattın mı", "Kapatmadım, buradayım.");
+    run(LINK_VEDA_KAPANIS_MS + 2000);
+    CHECK(linkState() == LINK_LISTEN, "itiraz edince kapandi (%s)", linkStateName());
+    uyut();
+    ac();
+    // Önceki sözdeki "kapat" sonraki cevaba taşınmaz
+    liveTurn("Işığı kapat", "Lambaya erişemiyorum, başka bir şey deneyelim mi?");
+    run(4000);
+    liveTurn("Sağ ol", "Rica ederim. Görüşürüz.");
+    run(4000);
+    CHECK(linkState() != LINK_IDLE, "eski sozdeki 'kapat' kapatti");
+    uyut();
+    // Nova iki ayrı cevapla kapatırsa ("Tabii." ... "Görüşürüz.") bitirme isteği unutulmaz
+    ac();
+    liveTurn("Şimdi kapatabilirsin", "Tabii.");
+    CHECK(runUntil(LINK_LISTEN, 4000), "ilk cevap bitmedi (%s)", linkStateName());
+    srv.push("{\"type\":\"session.output_transcript.delta\",\"delta\":\"Görüşürüz.\"}");
+    srv.push("{\"type\":\"session.output_audio.delta\",\"delta\":\"" + loudAudio(300) + "\"}");
+    CHECK(runUntil(LINK_IDLE, 5000), "iki parcali veda kapatmadi (%s)", linkStateName());
   }
 
   printf("== 22) cevap soruyla bitmedi ve %d ms konuşulmadı: oturum kapanır\n", LINK_SHORT_CLOSE_MS);
@@ -936,13 +1071,6 @@ int main() {
         for (size_t i = 0; i + 1 < bytes; i += 2) smp.push_back((int16_t)(pcm[i] | (pcm[i + 1] << 8)));
       }
       void onText(bool, const char *) override {}
-      void onGenerationComplete() override {}
-      void onTurnComplete() override {}
-      void onInterrupted() override {}
-      void onVoiceActivity(bool, int32_t) override {}
-      void onGoAway(int) override {}
-      void onResume(const char *, bool) override {}
-      void onUsage(long) override {}
       void onError(const char *) override {}
       void onOther(const char *, const char *, size_t) override {}
     } ts;
@@ -1050,6 +1178,23 @@ int main() {
       run(500);
     }
     CHECK(srv.setups == s0, "kullanici konusurken baglanti yenilendi");
+    srv.noPong = false;
+    run(2500);
+    // Yanıtı 13 sn geciken ping: ölçülen süre gerçek gecikme olmalı (eskiden 10 sn sonra yeni ping gidiyor, ~1 sn görünüyordu)
+    srv.noPong = true;
+    run(2100);
+    int p0 = srv.pings;
+    for (int i = 0; i < 26; i++) {
+      srv.push(std::string("{\"type\":\"session.input_transcript.delta\",\"delta\":\" kelime\"}"));
+      run(500);
+    }
+    CHECK(srv.pings - p0 <= 1, "yanit beklenirken %d ping gitti", srv.pings - p0);
+    srv.rx += std::string("\x8a\x00", 2);
+    run(50);
+    Serial.all.clear();
+    linkPrintStats();
+    size_t pp = Serial.all.find("| ping ");
+    CHECK(pp != std::string::npos && atoi(Serial.all.c_str() + pp + 7) > 11000, "geciken ping: %.60s", pp == std::string::npos ? "yok" : Serial.all.c_str() + pp);
     srv.noPong = false;
     linkSleep();
     CHECK(runUntil(LINK_IDLE, 3000), "uyumadi");
@@ -1432,13 +1577,6 @@ int main() {
       void onSetupComplete() override {}
       void onAudio(const uint8_t *, size_t) override {}
       void onText(bool, const char *) override {}
-      void onGenerationComplete() override {}
-      void onTurnComplete() override {}
-      void onInterrupted() override {}
-      void onVoiceActivity(bool, int32_t) override {}
-      void onGoAway(int) override {}
-      void onResume(const char *, bool) override {}
-      void onUsage(long) override {}
       void onError(const char *x) override { m = x; }
       void onOther(const char *, const char *, size_t) override {}
     } ha;
@@ -1824,13 +1962,19 @@ int main() {
     keepSpeaking(200);
     CHECK(linkState() == LINK_SPEAK && spkSoftFlushes == sf0, "kisa seste kesmemeli (%s)", linkStateName());
 
-    // 600 ms net söz -> döküm olmadan hibrit hızlı kesme + yumuşak sönümleme!
+    // 800 ms'yi aşan net söz -> döküm olmadan hibrit hızlı kesme + yumuşak sönümleme!
     fakeBufferedMs = 180;
-    fakeNetHeldMs = 600;
+    fakeNetHeldMs = 700;                  // 2.9.37: "değil mi" kadar bir onay (500-700 ms) dökümden önce kesmez
+    keepSpeaking(200);
+    CHECK(linkState() == LINK_SPEAK && spkSoftFlushes == sf0, "700 ms soz hizli kesti");
+    int th0 = spkHolds, tr0 = spkResumes;
+    fakeNetHeldMs = 900;
     run(60);
-    CHECK(linkState() == LINK_LISTEN && spkSoftFlushes == sf0 + 1 && spkLastFadeMs == BARGE_FADE_MS,
+    CHECK(linkState() == LINK_SPEAK && spkHolds == th0 + 1 && spkSoftFlushes == sf0, "hizli kesme sesi bekletmedi");   // 2.9.39
+    run(GPTLIVE_END_GAP_MS + 100);         // model de susar: kesme kesinleşir
+    CHECK(linkState() == LINK_LISTEN && spkResumes == tr0,
           "hizli kesme calismadi (%s, sf=%d, fade=%d)", linkStateName(), spkSoftFlushes - sf0, spkLastFadeMs);
-    CHECK(logHas("hızlı kesme: 600 ms net söz") && logHas("sönümlendi"), "hizli kesme logu eksik");
+    CHECK(logHas("hızlı kesme: 900 ms net söz") && logHas("sönümlendi"), "hizli kesme logu eksik");
     fakeNetHeldMs = 0;
     fakeBufferedMs = 0;
 
@@ -1930,7 +2074,7 @@ int main() {
       if (p != std::string::npos) ilk = atol(j.c_str() + p + 13);
       p = j.find("\"ilk_paket_ms\":");
       if (p != std::string::npos) paket = atol(j.c_str() + p + 15);
-      CHECK(paket >= 200 && paket < 400 && ilk >= paket && ilk < paket + 100, "ilk_paket %ld, ilk_ses %ld", paket, ilk);
+      CHECK(paket >= 700 && paket < 900 && ilk >= paket && ilk < paket + 100, "ilk_paket %ld, ilk_ses %ld", paket, ilk);
       CHECK(eesSatir[1].find("\"cumle\":\"s02\"") != std::string::npos, "ikinci satir: %s", eesSatir[1].c_str());
     }
 
@@ -1939,8 +2083,15 @@ int main() {
     a.yol = ees475::Y_HEPSI;
     a.cumleN = 1;
     a.ilkCumle = 2;
+    // pcm16 kurulumu bir kez reddedilsin (basamak 1'e iner); sonraki yol yine tam ayarla (basamak 0) açılmalı
+    srv.rejectIf = "\"rate\":16000";
+    srv.rejectWith = "{\"type\":\"error\",\"error\":{\"code\":\"unknown_parameter\",\"message\":\"deneme reddi\"}}";
+    srv.rejects = 0;
     kos.baslat(a);
     kosuSur(120000);
+    CHECK(srv.rejects == 1, "ret sayisi %d", srv.rejects);
+    CHECK(srv.lastSetup.find("speech_eagerness") != std::string::npos || srv.lastSetup.find("\"voice\"") != std::string::npos,
+          "son kurulum sade ayarda: %.300s", srv.lastSetup.c_str());
     CHECK(!kos.aktif() && eesBitti == 2, "hepsi bitmedi");
     CHECK(eesSatir.size() == 3, "hepsi: %zu satir (beklenen 3)", eesSatir.size());
     if (eesSatir.size() == 3) {
@@ -1954,6 +2105,71 @@ int main() {
     bool atlandi = false;
     for (auto &b : eesBilgi) if (b.find("webrtc_opus_16k hazırlanamadı") != std::string::npos) atlandi = true;
     CHECK(atlandi, "webrtc atlanmali");
+
+    printf("  sondaki sessizlikte gelen cevap geçerli, söz bitmeden gelen erken; atılan ses atlanır (ees3)\n");
+    for (int tur = 0; tur < 3; tur++) {            // 0: sessizlikte cevap, 1: erken + ikinci cevap yok, 2: 3 parça atıldı
+      eesSatir.clear();
+      a.yol = ees475::Y_PCM24; a.ilkCumle = 0; a.cumleN = 1;
+      static uint32_t dusen; dusen = 0;
+      ees475::Ortam O2 = O;
+      O2.mikDusen = []() -> uint32_t { return dusen; };
+      kos.kur(O2);
+      int am1 = srv.audioMsgs, biten = eesBitti;
+      kos.baslat(a);
+      uint32_t bas = 0, son = fakeNow + 60000;
+      bool verdi = false;
+      while (eesBitti == biten && (int32_t)(fakeNow - son) < 0) {
+        kos.adim(); linkLoop(); fakeNow += linkState() == LINK_IDLE ? 20 : 3;
+        if (!bas && kos.durum() == ees475::Kosucu::K_CALIYOR) { bas = fakeNow; if (tur == 2) dusen = 3; }
+        bool simdi = bas && (tur == 2 ? kos.durum() == ees475::Kosucu::K_CEVAP : fakeNow - bas >= (tur ? 200u : 700u));
+        if (simdi && !verdi) {
+          verdi = true;
+          srv.push("{\"type\":\"session.output_audio.delta\",\"delta\":\"" + loudAudio(300) + "\"}");
+          run(30);
+          fakePlayStart = true;
+        }
+      }
+      CHECK(eesSatir.size() == 1, "tur %d: %zu satir", tur, eesSatir.size());
+      if (eesSatir.size() != 1) continue;
+      const std::string &j = eesSatir[0];
+      size_t p = j.find("\"ilk_ses_ms\":");
+      long ilk = atol(j.c_str() + p + 13);
+      if (tur == 0) CHECK(j.find("\"hata\"") == std::string::npos && ilk > 200 && ilk < 450, "sessizlikte cevap: %s", j.c_str());
+      if (tur == 1) CHECK(j.find("erken_cevap") != std::string::npos && j.find("\"ilk_ses_ms\":null") != std::string::npos, "erken: %s", j.c_str());
+      if (tur == 2) CHECK(j.find("\"kayip_ses_ms\":240") != std::string::npos && j.find("\"hata\"") == std::string::npos && srv.audioMsgs - am1 == 10,
+                          "atilan ses: %d parca, %s", srv.audioMsgs - am1, j.c_str());
+      CHECK(runUntil(LINK_IDLE, 3000), "oturum kapanmali");
+    }
+    // ees4: gönderim takılınca biriken parçalar art arda gelirken cümle başlamaz, gerçek hız dönünce başlar
+    {
+      static uint32_t zaman; zaman = 100000;
+      static std::vector<uint32_t> cumleAt; cumleAt.clear();
+      ees475::Kosucu k2;
+      ees475::Ortam O3 = O;
+      O3.ms = []() { return zaman; };
+      static bool uyku; uyku = true;
+      O3.bosta = []() { return uyku; };
+      O3.uyandir = []() { uyku = false; };
+      O3.uyut = []() { uyku = true; };
+      O3.yolHazirla = [](int) { return true; };
+      O3.bitti = []() {};
+      k2.kur(O3);
+      a.cumleN = 1; a.ilkCumle = 0;
+      k2.baslat(a);
+      k2.adim(); k2.adim(); zaman += 400; k2.adim();
+      k2.olay(1, 0, nullptr);
+      int16_t f[1280];
+      for (int i = 0; i < 10; i++) { zaman += 80; k2.ses(f, 1280, true); }
+      zaman += 1300;                                // takılma, sonra 16 parça 3 ms arayla
+      int biriken = 0;
+      for (int i = 0; i < 16; i++) { biriken += k2.ses(f, 1280, true) == 1; zaman += 3; }
+      CHECK(biriken == 0 && k2.durum() == ees475::Kosucu::K_ARA, "cumle birikmis parcalarla basladi (%d)", biriken);
+      int basladi = -1;
+      for (int i = 0; i < 6 && basladi < 0; i++) { zaman += 80; if (k2.ses(f, 1280, true) == 1) basladi = i; }
+      CHECK(basladi >= 2 && basladi <= 3, "gercek hizda baslamadi (%d)", basladi);
+    }
+    kos.kur(O);
+    eesBitti = 2;
 
     printf("  yüklenmemiş cümle ve durdurma\n");
     eesSatir.clear();
@@ -1972,6 +2188,604 @@ int main() {
     CHECK(!kos.aktif() && eesBitti == 4 && eesSatir.empty(), "durdurma");
     CHECK(runUntil(LINK_IDLE, 3000), "durdurunca oturum kapanmali");
     gptlive::setBicim(GPTLIVE_AUDIO_RATE == 16000 ? gptlive::BICIM_PCM16 : gptlive::BICIM_PCM24);
+  }
+
+  printf("== 2.9.37: yarım gelen onay sözü kesmez, gerçek söz hemen keser\n");
+  {
+    linkSetBargeIn(true);
+    echoWorks = true;
+    fakeNetHeldMs = 0;
+    auto soz = [](const char *t) { srv.push(std::string("{\"type\":\"session.input_transcript.delta\",\"delta\":\"") + t + "\"}"); };
+    auto ac = [&]() {                                  // yeni oturum, Nova konuşuyor, ilk anların koruması geçti
+      run(WAKE_HOLDOFF_MS + 300);
+      linkWake();
+      CHECK(runUntil(LINK_LISTEN, 6000), "acilmadi");
+      run(300);
+      fakeBufferedMs = 200;
+      novaSpeaks(GPTLIVE_BARGE_GUARD_MS + 300);
+      CHECK(linkState() == LINK_SPEAK, "konusmuyor (%s)", linkStateName());
+      Serial.all.clear();
+    };
+    auto kapa = [&]() { fakeBufferedMs = 0; linkSleep(); CHECK(runUntil(LINK_IDLE, 4000), "kapanmadi"); };
+
+    ac();
+    int k0 = spkSoftFlushes;
+    soz(" Değ");
+    novaSpeaks(300);
+    CHECK(spkSoftFlushes == k0, "ilk parcada kesti");
+    soz("il mi");
+    novaSpeaks(1500);
+    CHECK(spkSoftFlushes == k0 && linkState() == LINK_SPEAK && logHas("onay sesi, Nova'nın sözü kesilmedi"), "\"degil mi\" kesti");
+    soz(" Dur");
+    novaSpeaks(100);
+    CHECK(spkSoftFlushes == k0 + 1 && logHas("söz kesildi (araya girdin"), "onaydan sonraki gercek soz kesmedi");
+    kapa();
+
+    ac();
+    k0 = spkSoftFlushes;
+    soz(" Değ");
+    novaSpeaks(GPTLIVE_SOZ_BEKLE_MS - 200);
+    CHECK(spkSoftFlushes == k0, "bekleme dolmadan kesti");
+    int b0 = spkHolds;
+    novaSpeaks(400);
+    CHECK(spkHolds == b0 + 1 && spkSoftFlushes == k0, "devami gelmeyen soz bekletmedi");
+    kapa();
+
+    // ---- 2.9.39: geri alınabilir kesme
+    printf("== 2.9.39: geri alınabilir kesme\n");
+    ac();
+    int h0 = spkHolds, r0 = spkResumes, f0 = spkFlushes;
+    for (const char *m : {" Um", " Umm.", " Uhm", " Ya"}) soz(m);
+    novaSpeaks(1500);
+    CHECK(spkHolds == h0 && linkState() == LINK_SPEAK, "miriltida sustu");
+    soz(" şey");                                        // kısa, belirsiz: ses bekletilir
+    novaSpeaks(100);
+    CHECK(spkHolds == h0 + 1 && spkFlushes == f0 && linkState() == LINK_SPEAK, "belirsiz soz bekletmedi");
+    size_t sb = spkBytes;
+    novaSpeaks(600);
+    CHECK(spkBytes > sb && spkResumes == r0, "bekletirken gelen ses saklanmiyor");
+    fakeMicAmp = 0;
+    novaSpeaks(1500);                                   // model sürdürdü, kullanıcı sustu
+    CHECK(spkResumes == r0 + 1 && spkFlushes == f0 && linkState() == LINK_SPEAK && logHas("geri alındı"), "geri alinmadi");
+    soz(" şey");
+    novaSpeaks(100);
+    run(GPTLIVE_END_GAP_MS + 200);                      // model de sustu
+    CHECK(spkFlushes == f0 + 1 && linkState() == LINK_LISTEN && logHas("model de sustu"), "kesme kesinlesmedi (%s)", linkStateName());
+    kapa();
+
+    // 2.9.41: yazısız hızlı kesme, model cümlesini zaten bitirmiş (28 Aralık 144/161 sn): kalan ses atılmaz
+    ac();
+    srv.push("{\"type\":\"session.output_transcript.delta\",\"delta\":\" Bu işin sonunu ben de bekleme\"}");
+    novaSpeaks(300);
+    fakeBufferedMs = 1800;                              // hoparlörde kalan ses var: son kelimelerin altyazısı kuyrukta bekliyor
+    srv.push("{\"type\":\"session.output_transcript.delta\",\"delta\":\"dim açıkçası.\"}");
+    novaSpeaks(200);
+    fakeMicAmp = 0;
+    run(300);                                           // akış durdu
+    h0 = spkHolds; r0 = spkResumes; f0 = spkFlushes;
+    fakeNetHeldMs = 800;
+    run(30);
+    fakeNetHeldMs = 0;
+    CHECK(spkHolds == h0 + 1, "hizli kesme bekletmedi");
+    run(GPTLIVE_TUT_YANKI_MS - 150);                    // Nova'nın yankısı sönene kadar karar verilmez
+    CHECK(spkResumes == r0, "yanki sonmeden surdurdu");
+    run(250);
+    CHECK(spkResumes == r0 + 1 && spkFlushes == f0 && linkState() == LINK_SPEAK, "biten cumlenin sonu atildi (%s)", linkStateName());
+    fakeNetHeldMs = 2000;                               // geri alınan hızlı kesmeden sonra sayaç tek başına kesmez
+    novaSpeaks(300);
+    CHECK(spkHolds == h0 + 1, "geri alinan hizli kesme hemen yinelendi");
+    fakeNetHeldMs = 0;
+    int k9 = spkSoftFlushes;
+    fakeMicAmp = 9000;
+    novaSpeaks(100);
+    soz(" Dur");                                        // yazı yine keser
+    novaSpeaks(100);
+    fakeMicAmp = 0;
+    CHECK(spkSoftFlushes == k9 + 1, "yasak sirasinda dur kesmedi");
+    fakeBufferedMs = 0;
+    kapa();
+
+    // Bekletirken model susmuşsa kesin söz ("hayır") yalnızca kalan sesi atar; hemen ardından gelen cevap yutulmaz
+    for (int gec : {0, 50, 300, 700}) {
+      ac();
+      srv.push("{\"type\":\"session.output_transcript.delta\",\"delta\":\" Bu kadar.\"}");
+      novaSpeaks(400);
+      fakeBufferedMs = 1800;
+      fakeMicAmp = 9000;
+      run(500);
+      fakeNetHeldMs = 800;
+      run(30);
+      fakeNetHeldMs = 0;
+      run(700);
+      soz(" Hayır onu demedim");
+      if (gec) run(gec);
+      fakeBufferedMs = 0;
+      fakeMicAmp = 0;
+      size_t sb = spkBytes;
+      novaSpeaks(2000);
+      CHECK(spkBytes - sb >= 48 * 1800, "kesin sozden %d ms sonraki cevap yutuldu: %u ms", gec, (unsigned)((spkBytes - sb) / 48));
+      kapa();
+    }
+    // Gerçek kesmenin yazısı, geri alındıktan ve yeni cevap başladıktan sonra geldi: yeni cevap kesilmez
+    for (int yazi : {100, 400, 900}) {
+      ac();
+      srv.push("{\"type\":\"session.output_transcript.delta\",\"delta\":\" Bu kadar.\"}");
+      novaSpeaks(400);
+      fakeBufferedMs = 1800;
+      fakeMicAmp = 9000;
+      run(500);
+      fakeNetHeldMs = 800;
+      run(30);
+      fakeNetHeldMs = 0;
+      run(100);
+      fakeMicAmp = 0;
+      run(GPTLIVE_TUT_YANKI_MS + 200);
+      size_t sb = spkBytes;
+      f0 = spkFlushes;
+      for (int t = 0; t < 2000; t += 100) { if (t == yazi) soz(" Hayır onu demedim"); novaSpeaks(100); }
+      CHECK(spkFlushes == f0 && spkBytes - sb >= 48 * 1800, "gec yazi (%d ms) yeni cevabi kesti: %u ms", yazi, (unsigned)((spkBytes - sb) / 48));
+      kapa();
+    }
+    // Hızlı kesmenin yazısı Nova'nın kendi yankısı çıktı: yazısız sayılır, cümlenin sonu atılmaz ve yasak başlar
+    ac();
+    srv.push("{\"type\":\"session.output_transcript.delta\",\"delta\":\" Bu işin sonunu ben de beklemedim açıkçası.\"}");
+    novaSpeaks(500);
+    fakeBufferedMs = 1800;
+    fakeMicAmp = 0;
+    run(300);
+    r0 = spkResumes; f0 = spkFlushes; h0 = spkHolds;
+    fakeNetHeldMs = 800;
+    run(30);
+    fakeNetHeldMs = 0;
+    run(400);
+    soz(" beklemedim");
+    { size_t sb = spkBytes;                             // bekletirken gelen sessizlik tampona yazılmaz
+      for (int t = 0; t < 300; t += 100) { srv.push("{\"type\":\"session.output_audio.delta\",\"delta\":\"" + silentAudio(100) + "\"}"); run(100); }
+      CHECK(spkBytes == sb, "bekletirken %u ms sessizlik yazildi", (unsigned)((spkBytes - sb) / 48)); }
+    run(GPTLIVE_TUT_YANKI_MS);
+    CHECK(spkResumes == r0 + 1 && spkFlushes == f0, "yanki yazisi kesmeyi kesinlestirdi (%s)", linkStateName());
+    fakeNetHeldMs = 2000;
+    novaSpeaks(300);
+    fakeNetHeldMs = 0;
+    CHECK(spkHolds == h0 + 1, "yanki yazisindan sonra hizli kesme yinelendi");
+    fakeBufferedMs = 0;
+    kapa();
+
+    ac();                                               // geri alınan söz gerçekmiş: yazısı 0,3 sn sonra geldi, yasak kalkar
+    srv.push("{\"type\":\"session.output_transcript.delta\",\"delta\":\" Bu kadar.\"}");
+    novaSpeaks(500);
+    fakeBufferedMs = 1800;
+    fakeMicAmp = 0;
+    run(300);
+    r0 = spkResumes;
+    fakeNetHeldMs = 800;
+    run(30);
+    fakeNetHeldMs = 0;
+    run(GPTLIVE_TUT_YANKI_MS + 100);
+    CHECK(spkResumes == r0 + 1, "surdurmedi");
+    novaSpeaks(300);
+    soz(" bir");
+    novaSpeaks(2500);
+    h0 = spkHolds;
+    fakeNetHeldMs = 2000;
+    novaSpeaks(300);
+    fakeNetHeldMs = 0;
+    CHECK(spkHolds == h0 + 1, "gec gelen gercek sozden sonra hizli kesme hala yasak");
+    fakeBufferedMs = 0;
+    kapa();
+
+    ac();                                               // cihaz "cevap bitti" demiş olsa da (genDone) yazısız kesme geri alınabilir
+    srv.push("{\"type\":\"session.output_transcript.delta\",\"delta\":\" Bu kadar mı?\"}");
+    novaSpeaks(400);
+    fakeBufferedMs = 1800;
+    run(GPTLIVE_END_GAP_MS + 100);
+    r0 = spkResumes; f0 = spkFlushes; k9 = spkSoftFlushes;
+    fakeNetHeldMs = 800;
+    run(30);
+    fakeNetHeldMs = 0;
+    run(GPTLIVE_TUT_YANKI_MS + 100);
+    CHECK(spkResumes == r0 + 1 && spkFlushes == f0 && spkSoftFlushes == k9, "genDone iken yazisiz kesme kesinlesti");
+    fakeBufferedMs = 0;
+    kapa();
+
+    ac();                                               // aynı durumda kullanıcı gerçekten konuşuyorsa bekletme sürer, yazı gelince kesilir
+    srv.push("{\"type\":\"session.output_transcript.delta\",\"delta\":\" Bu kadar.\"}");
+    novaSpeaks(400);
+    fakeBufferedMs = 1800;
+    fakeMicAmp = 9000;
+    h0 = spkHolds; r0 = spkResumes; f0 = spkFlushes;
+    run(300);
+    fakeNetHeldMs = 800;
+    run(30);
+    fakeNetHeldMs = 0;
+    run(1000);
+    CHECK(spkHolds == h0 + 1 && spkResumes == r0 && linkState() == LINK_SPEAK, "konusurken bekletme bitti (%s)", linkStateName());
+    soz(" Bir şey");
+    run(100);
+    CHECK(spkFlushes == f0 + 1 && spkResumes == r0 && linkState() == LINK_LISTEN, "yazi gelince kesmedi (%s)", linkStateName());
+    fakeMicAmp = 0;
+    fakeBufferedMs = 0;
+    kapa();
+
+    ac();                                               // bekletilirken "dur" gelirse beklemeden kesilir
+    h0 = spkHolds; f0 = spkFlushes;
+    soz(" şey");
+    novaSpeaks(100);
+    soz(" dur");
+    novaSpeaks(100);
+    CHECK(spkHolds == h0 + 1 && spkFlushes == f0 + 1 && linkState() == LINK_LISTEN, "bekletirken dur kesmedi");
+    kapa();
+
+    ac();                                               // hızlı kesme onay sesiymiş: model sussa da söz tamamlanır
+    h0 = spkHolds; r0 = spkResumes; f0 = spkFlushes;
+    fakeNetHeldMs = 900;
+    novaSpeaks(100);
+    fakeNetHeldMs = 0;
+    CHECK(spkHolds == h0 + 1, "hizli kesme yok");
+    fakeNetHeldMs = 1000;                               // "aynen aynen": ses hâlâ sürüyor, yeniden kesmemeli
+    soz(" Aynen");
+    novaSpeaks(300);
+    fakeNetHeldMs = 0;
+    CHECK(spkResumes == r0 + 1 && spkFlushes == f0 && spkHolds == h0 + 1, "onay cikinca surdurmedi (%d)", spkHolds - h0);
+    kapa();
+
+    ac();                                               // yazısı onay çıkan sözde hızlı kesme daha uzun söz ister
+    h0 = spkHolds; k0 = spkSoftFlushes;
+    soz(" Evet, evet, aynen");
+    run(50);
+    fakeNetHeldMs = 1000;
+    novaSpeaks(100);
+    CHECK(spkHolds == h0 && spkSoftFlushes == k0, "uzun onay hizli kesti");
+    fakeNetHeldMs = GPTLIVE_FAST_CUT_ONAY_MS + 100;
+    novaSpeaks(100);
+    fakeNetHeldMs = 0;
+    CHECK(spkHolds == h0 + 1, "cok uzun soz bekletmedi");
+    kapa();
+
+    ac();                                               // uzun onay zinciri tamponu doldurunca "dur" yine görülür
+    k0 = spkSoftFlushes;
+    for (int i = 0; i < 60; i++) { soz(" evet"); novaSpeaks(100); }
+    soz(" dur");
+    novaSpeaks(100);
+    CHECK(spkSoftFlushes == k0 + 1, "dolu tamponda dur gorulmedi");
+    kapa();
+
+    for (const char *m : {"Um", "um hım", "Uhm.", "Hımm", "Mhm", "Mm-hm", "Evet canım"})
+      CHECK(sozkesme::karar(m, true) == sozkesme::ONAY_SOZU, "onay sayilmadi: %s", m);
+    for (const char *m : {"Dur", "Yok", "mi", "kes", "Şimdi anlatma", "Um dur"})
+      CHECK(sozkesme::karar(m, true) == sozkesme::GERCEK, "gercek soz sayilmadi: %s", m);
+    CHECK(sozkesme::kesinKes("evet dur") && sozkesme::kesinKes("bana hava durumunu anlat") && !sozkesme::kesinKes("şey") &&
+          !sozkesme::kesinKes("evet evet aynen tamam"), "kesinKes");
+
+    printf("   susma kararı modelde (deneme): cihaz sesle kesmez, düğme keser\n");
+    linkSetKesmeModelde(true);
+    ac();
+    k0 = spkSoftFlushes;
+    soz(" Dur");
+    fakeNetHeldMs = 3000;
+    novaSpeaks(1000);
+    fakeNetHeldMs = 0;
+    CHECK(spkSoftFlushes == k0 && linkState() == LINK_SPEAK, "model kipinde cihaz kesti");
+    CHECK(logCount("susma kararı modelde") == 1, "model kipi satiri %d", (int)logCount("susma kararı modelde"));
+    linkButton();
+    run(50);
+    CHECK(logHas("söz kesildi (buton)"), "dugme kesmedi");
+    linkSetKesmeModelde(false);
+    kapa();
+  }
+
+  printf("== 2.9.37: ön kayıt: bağlanırken söylenen modele gider\n");
+  {
+    auto bagla = [&](int sesliMs, int sessizMs) {      // bağlanırken önce konuşulur, sonra susulur; oturum sonra açılır
+      run(WAKE_HOLDOFF_MS + 300);
+      Serial.all.clear();
+      srv.beklet = true;
+      srv.audioMsgs = 0;
+      fakeMicAmp = 300;
+      wakeTrigger = true;
+      CHECK(runUntil(LINK_CONNECTING, 3000), "baglanmaya gecmedi");
+      run(400);                                        // "Hey Nova"nın kuyruğu ve kısa bir ara
+      fakeMicAmp = 6000;
+      run((uint32_t)sesliMs);
+      fakeMicAmp = 300;
+      run((uint32_t)sessizMs);
+      CHECK(linkState() == LINK_CONNECTING && micDerin, "baglanirken kuyruk derin degil");
+      srv.beklet = false;
+      srv.startYolla();
+      CHECK(runUntil(LINK_LISTEN, 1000), "acilmadi");
+    };
+    linkSetBargeIn(false);
+    int c0 = chimes;
+    int u0 = wakeChimes;
+    bagla(1600, 800);                                  // söz bitmiş: hazır sesi çalar ama ön kaydı geciktirmez
+    CHECK(wakeChimes == u0 + 1 && chimes == c0 + 1, "uyanma sesi %d, hazir sesi %d", wakeChimes - u0, chimes - c0);
+    CHECK(logHas("ön kayıt: bağlanırken konuştun"), "on kayit satiri yok");
+    run(1500);
+    CHECK(srv.audioMsgs >= 1600 / 80 + 800 / 80 + 1500 / 80 - 4 && srv.audioMsgs <= 1600 / 80 + 800 / 80 + 1500 / 80 + 8,
+          "giden cerceve %d", srv.audioMsgs);
+    CHECK(!micDerin && logHas("ön kayıt bitti"), "on kayittan sonra kuyruk sigi degil");
+    {                                                  // 2.9.38: panelin "Hız" sekmesine giden açılış kaydı
+      const gecikme::Acilis &g = gecikme::K.acilis[(gecikme::K.acilisSay - 1) % gecikme::ACILIS_N];
+      CHECK(gecikme::K.acilisSay > 0 && g.toplam >= 2600 && g.toplam < 4500 && g.sunucu >= 2600 && g.sunucu <= g.toplam,
+            "acilis kaydi: sunucu %u, toplam %u ms", g.sunucu, g.toplam);
+      CHECK(g.adres + g.sifre + g.kapi + g.sunucu <= g.toplam && g.onKayit > 1400 && !g.webrtc && g.deneme == 1,
+            "acilis adimlari: %u %u %u %u, on kayit %u", g.adres, g.sifre, g.kapi, g.sunucu, g.onKayit);
+      CHECK(linkAsama() == gecikme::DINLIYOR && gecikme::K.cevapSay > 0, "asama %d, cevap %u", linkAsama(), (unsigned)gecikme::K.cevapSay);
+      const gecikme::Cevap &c = gecikme::K.cevap[(gecikme::K.cevapSay - 1) % gecikme::CEVAP_N];
+      CHECK(c.hoparlor >= c.ses && c.ses < 20000, "cevap kirilimi: %u %u %u", c.yazi, c.ses, c.hoparlor);
+    }
+    linkSleep();
+    CHECK(runUntil(LINK_IDLE, 4000), "kapanmadi");
+
+    // Oturum açılırken söz sürüyor: hazır sesi çalınmaz
+    c0 = chimes;
+    bagla(1600, 0);
+    CHECK(chimes == c0 && logHas("söz sürüyor, hazır sesi çalınmadı"), "sozun ustune hazir sesi caldi");
+    linkSleep();
+    CHECK(runUntil(LINK_IDLE, 4000), "kapanmadi");
+
+    // Uyanma sesinin yankısı söz sayılmaz (400 ms'lik ses + oda kuyruğu: sayılmayan bölüm sesin süresine uymalı)
+    wakeChimeSure = 400;
+    run(WAKE_HOLDOFF_MS + 300);
+    srv.beklet = true;
+    fakeMicAmp = 6000;
+    linkWake();
+    CHECK(runUntil(LINK_CONNECTING, 3000), "baglanmadi");
+    run(600);
+    fakeMicAmp = 300;
+    run(2000);
+    wakeChimeSure = 140;
+    Serial.all.clear();
+    srv.beklet = false;
+    srv.startYolla();
+    CHECK(runUntil(LINK_LISTEN, 1000) && !logHas("ön kayıt: bağ"), "uyanma sesinin yankisi soz sayildi");
+    linkSleep();
+    CHECK(runUntil(LINK_IDLE, 4000), "kapanmadi");
+
+    // Konuşulmadıysa: hazır sesi çalar, bağlanırken gelen ses gitmez
+    c0 = chimes;
+    bagla(0, 2400);
+    CHECK(chimes == c0 + 1 && !logHas("ön kayıt: bağ") && !micDerin, "sessiz baglanmada on kayit gitti");
+    CHECK(srv.audioMsgs <= 2, "sessiz on kayit gonderildi (%d)", srv.audioMsgs);
+    linkSleep();
+    CHECK(runUntil(LINK_IDLE, 4000), "kapanmadi");
+
+    // Uzun bağlanma: son ON_KAYIT_MS kalır; bağlanırken vazgeçilirse kuyruk sığ kalır
+    bagla(ON_KAYIT_MS + 1000, 0);
+    CHECK(logHas("ön kayıt: bağlanırken konuştun, 8000 ms"), "uzun on kayit siniri");
+    {                                                  // 2.9.40: sunucuya gerçek zamanın en çok 4 sn önünde ses yığılır
+      uint32_t t0 = fakeNow;
+      int m0 = srv.audioMsgs, enOnde = 0;
+      fakeMicAmp = 6000;                               // söz sürüyor: sessizlik atlanamaz
+      for (int i = 0; i < 100; i++) {
+        run(50);
+        int onde = (srv.audioMsgs - m0) * 80 - (int)(fakeNow - t0);
+        if (onde > enOnde) enOnde = onde;
+      }
+      CHECK(enOnde > 3000 && enOnde <= ON_KAYIT_ONDE_MS + 200, "on kayit yigini %d ms", enOnde);
+      fakeMicAmp = 300;                                // susunca fazla sessizlik atlanır, canlı sese yetişilir
+      run(9000);
+      CHECK(logHas("ön kayıt bitti") && !micDerin, "yigin sinirindan sonra canli sese gecilmedi");
+    }
+    linkSleep();
+    CHECK(runUntil(LINK_IDLE, 4000) && !micDerin, "kapaninca kuyruk derin kaldi");
+    run(WAKE_HOLDOFF_MS + 300);
+    srv.beklet = true;
+    linkWake();
+    CHECK(runUntil(LINK_CONNECTING, 3000), "baglanmadi");
+    run(200);
+    linkSleep();
+    CHECK(runUntil(LINK_IDLE, 4000) && !micDerin, "vazgecince kuyruk derin kaldi");
+    srv.beklet = false;
+
+    // Yazılı soruda ön kayıt yok
+    int d0 = micDerinAc;
+    run(WAKE_HOLDOFF_MS + 300);
+    linkSay("saat kac");
+    CHECK(runUntil(LINK_LISTEN, 6000) || linkState() == LINK_THINK, "yazili soru acilmadi");
+    CHECK(micDerinAc == d0, "yazili soruda on kayit basladi");
+    linkSleep();
+    CHECK(runUntil(LINK_IDLE, 4000), "kapanmadi");
+  }
+
+  printf("== 2.9.39: kurulumda kopan bağlantı ayar reddi sayılmaz, WiFi kopması beklenir, bekletme motoru\n");
+  {
+    auto temiz = [&] { linkSleep(); runUntil(LINK_IDLE, 4000); run(WAKE_HOLDOFF_MS + 300); Serial.all.clear(); };
+    temiz();
+    srv.beklet = true;
+    linkWake();
+    CHECK(runUntil(LINK_CONNECTING, 1000), "baglanmadi");
+    run(300);
+    int s0 = srv.setups;
+    CHECK(s0 > 0 && srv.lastSetup.find("web_search") != std::string::npos, "kurulumda web aramasi yok");
+    srv.conn = false;                                   // kapanış çerçevesi yok: ağ koptu
+    srv.beklet = false;
+    CHECK(runUntil(LINK_LISTEN, 15000), "kopmadan sonra acilmadi");
+    CHECK(srv.setups == s0 + 1 && !logHas("kurulum reddedildi") && srv.lastSetup.find("web_search") != std::string::npos &&
+          srv.lastSetup.find("set_volume") != std::string::npos, "ag kopmasi ayari sadelestirdi");
+    temiz();
+
+    linkSetNetUp(false);
+    linkWake();
+    run(3000);
+    CHECK(linkState() == LINK_CONNECTING && logHas("WiFi yok"), "WiFi kisa sure yokken bekledi mi (%s)", linkStateName());
+    linkSetNetUp(true);
+    CHECK(runUntil(LINK_LISTEN, 8000), "WiFi gelince acilmadi");
+    temiz();
+    linkSetNetUp(false);
+    linkWake();
+    run(LINK_WIFI_BEKLE_MS + 2000);
+    CHECK(linkState() == LINK_IDLE, "WiFi hic gelmedi, uykuya donmedi");
+    linkSetNetUp(true);
+    temiz();
+
+    linkWake();
+    CHECK(runUntil(LINK_LISTEN, 6000), "acilmadi");
+    int o0 = srv.opens;
+    srv.push("{\"type\":\"session.closed\",\"reason\":\"expired\"}");    // sunucu kapattı, soket açık kaldı
+    run(3000);
+    CHECK(srv.opens == o0 + 1 || linkState() == LINK_IDLE, "olu oturumda bekledi");
+    temiz();
+
+    // Ağ görevi uzun istekteyken motor dinler; duyunca istek bırakılır
+    run(500);
+    CHECK(linkState() == LINK_IDLE && armed && !linkBostaDinle(), "bosta: istek birakilmamali");
+    wakeTrigger = true;
+    bool birakti = false;
+    for (int i = 0; i < 20 && !birakti; i++) { fakeNow += 20; birakti = linkBostaDinle(); }
+    CHECK(birakti && linkState() == LINK_IDLE, "istek beklerken Hey Nova duyulmadi");
+    CHECK(runUntil(LINK_LISTEN, 6000), "ardindan oturum acilmadi");
+    linkSleep();
+    runUntil(LINK_IDLE, 4000);
+
+    // Motor: bekletilen ses kaybolmaz, kaldığı yerden sürer
+    static uint8_t halka[96000];
+    PlayEngine e;
+    e.init(halka, sizeof(halka), 240, 4800);
+    std::vector<int16_t> pcm(24000);
+    for (size_t i = 0; i < pcm.size(); i++) pcm[i] = (int16_t)(1000 + i % 20000);
+    e.write((const uint8_t *)pcm.data(), pcm.size() * 2);
+    int16_t cik[480], monoB[240];
+    uint32_t t = 1000;
+    size_t son = 0;
+    for (int i = 0; i < 40; i++, t += 10) e.renderBlock(cik, monoB, t);
+    son = e.count() / 2;
+    e.hold(1200);
+    for (int i = 0; i < 100; i++, t += 10) e.renderBlock(cik, monoB, t);
+    CHECK(!e.isActive() && cik[0] == 0 && cik[479] == 0, "bekletirken ses var");
+    CHECK(e.count() / 2 == son, "bekletilen ses degisti: %zu -> %zu", son, e.count() / 2);
+    e.resume();
+    int sesli = 0;
+    for (int i = 0; i < 60; i++, t += 10) { e.renderBlock(cik, monoB, t); if (cik[0]) sesli++; }
+    CHECK(e.isActive() && sesli > 30, "devam etmedi (%d)", sesli);
+    e.hold(1200);
+    for (int i = 0; i < 20; i++, t += 10) e.renderBlock(cik, monoB, t);
+    e.flush();
+    e.renderBlock(cik, monoB, t += 10);
+    CHECK(e.count() == 0, "bekletilen ses atilmadi");
+    e.write((const uint8_t *)pcm.data(), 9600 * 2);
+    sesli = 0;
+    for (int i = 0; i < 20; i++, t += 10) { e.renderBlock(cik, monoB, t); if (cik[0]) sesli++; }
+    CHECK(sesli > 10, "atildiktan sonra yeni ses calmadi (%d)", sesli);
+  }
+
+  printf("== 2.9.40: ücret sınırı, yankı veda sayılmaz, ses adı, yenilemede ön kayıt ve altyazı, bitişik kelimeler\n");
+  {
+    auto temiz = [&] { linkSleep(); runUntil(LINK_IDLE, 4000); run(WAKE_HOLDOFF_MS + 300); Serial.all.clear(); lines.clear(); };
+    auto ac = [&] { temiz(); linkWake(); CHECK(runUntil(LINK_LISTEN, 6000), "acilmadi"); run(500); };
+    auto soz = [](const char *t) { srv.push(std::string("{\"type\":\"session.input_transcript.delta\",\"delta\":\"") + t + "\"}"); };
+    auto sozN = [](const char *t) { srv.push(std::string("{\"type\":\"session.output_transcript.delta\",\"delta\":\"") + t + "\"}"); };
+
+    // Odada televizyon: 12 sn'de bir yabancı söz, Nova hiç cevap vermiyor
+    ac();
+    uint32_t t0 = fakeNow;
+    while (linkState() != LINK_IDLE && fakeNow - t0 < 1200000) { soz(" haberlerin devami birazdan"); run(12000); }
+    CHECK(fakeNow - t0 > LINK_CEVAPSIZ_MS - 20000 && fakeNow - t0 < LINK_CEVAPSIZ_MS + 20000 && logHas("Nova cevap vermedi"),
+          "televizyon: oturum %u sn acik kaldi", (unsigned)((fakeNow - t0) / 1000));
+    // Karşılıklı konuşma bu sınıra takılmaz; toplam sınırda ilk sessizlikte kapanır
+    ac();
+    t0 = fakeNow;
+    while (linkState() != LINK_IDLE && fakeNow - t0 < 2 * LINK_KONUSMA_EN_COK_MS) { liveTurn(" peki sonra ne oldu", "Sonra yola devam ettiler, ister misin?"); run(15000); }
+    CHECK(fakeNow - t0 > LINK_KONUSMA_EN_COK_MS - 1000 && fakeNow - t0 < LINK_KONUSMA_EN_COK_MS + 20000 && logHas("ücret sınırı"),
+          "uzun konusma %u sn", (unsigned)((fakeNow - t0) / 1000));
+
+    // Nova'nın kendi sözünün yankısı veda ya da "bekle" sayılmaz; aynı sözü kullanıcı söylerse sayılır
+    linkSetBargeIn(true);
+    for (const char *y : {" kendine iyi bak", " bekle"}) {
+      ac();
+      sozN("Ona kendine iyi bak de, biraz bekle, sonra ne yapalım?");
+      novaSpeaks(3000, y, 2500);
+      run(2500);
+      CHECK(logHas("yankı"), "yanki taninmadi: %s", y);
+      CHECK(linkState() != LINK_IDLE && !logHas("veda algılandı") && !logHas("bekleme istendi"), "yanki komut sayildi: %s", y);
+    }
+    ac();
+    soz(" bekle");
+    run(200);
+    CHECK(logHas("bekleme istendi"), "gercek 'bekle' sayilmadi");
+    linkSetBargeIn(false);
+
+    // Yalnız boşluk olan parça kelimeleri ayırır; tek başına konuşma sayılmaz
+    ac();
+    soz(" ");
+    run(100);
+    soz("bana hava");
+    soz(" ");
+    soz("durumunu anlat");
+    run(4000);
+    CHECK(lines.find("S:bana hava durumunu anlat|") != std::string::npos, "kelimeler: %s", lines.c_str());
+
+    // Reddedilen ses adı, model değişince yeniden denenir
+    temiz();
+    linkSetVoice("yaz");
+    srv.rejectIf = "\"yaz\"";
+    srv.rejectWith = "{\"type\":\"error\",\"error\":{\"code\":\"invalid_value\",\"message\":\"Invalid voice\",\"param\":\"session.audio.output.voice\"}}";
+    linkWake();
+    CHECK(runUntil(LINK_LISTEN, 15000) && srv.lastSetup.find("\"yaz\"") == std::string::npos, "ses reddi");
+    temiz();
+    linkSetModel(GPTLIVE_MODEL);
+    linkWake();
+    CHECK(runUntil(LINK_LISTEN, 15000) && srv.lastSetup.find("\"yaz\"") != std::string::npos, "model degisince ses geri gelmedi");
+    linkSetVoice("");
+
+    // Ön kayıt giderken bağlantı koptu: söz yeni bağlantıya baştan gider
+    temiz();
+    srv.beklet = true;
+    wakeTrigger = true;
+    CHECK(runUntil(LINK_CONNECTING, 3000), "baglanmadi");
+    run(400);
+    fakeMicAmp = 6000;
+    run(2400);
+    fakeMicAmp = 300;
+    run(600);
+    srv.beklet = false;
+    srv.startYolla();
+    CHECK(runUntil(LINK_LISTEN, 1000) && logCount("ön kayıt: bağlanırken konuştun") == 1, "on kayit baslamadi");
+    size_t p = Serial.all.find("ön kayıt: bağlanırken konuştun, ");
+    int ilkMs = atoi(Serial.all.c_str() + p + strlen("ön kayıt: bağlanırken konuştun, "));
+    run(200);
+    srv.conn = false;
+    run(20);
+    CHECK(runUntil(LINK_LISTEN, 10000), "yenilenmedi");
+    p = Serial.all.rfind("ön kayıt: bağlanırken konuştun, ");
+    int sonMs = atoi(Serial.all.c_str() + p + strlen("ön kayıt: bağlanırken konuştun, "));
+    CHECK(logCount("ön kayıt: bağlanırken konuştun") == 2 && sonMs >= ilkMs, "yenilemede on kayit %d -> %d ms", ilkMs, sonMs);
+
+    // Hoparlörde ses varken kopan cevabın altyazısı, yeni cevabınkini bekletmez
+    ac();
+    sozN("Eski cevap başlıyor.");
+    novaSpeaks(3000);
+    fakeBufferedMs = 2500;
+    sozN(" Eski cevabın duyulmamış sonu.");
+    run(100);
+    srv.conn = false;
+    run(20);
+    fakeBufferedMs = 0;
+    CHECK(runUntil(LINK_LISTEN, 10000), "yenilenmedi");
+    ekranNova.clear();
+    novaSpeaks(200);
+    sozN("Yeni cevap.");
+    novaSpeaks(600);
+    CHECK(linkState() == LINK_SPEAK && ekranNova.find("Yeni cevap.") != std::string::npos && ekranNova.find("Eski") == std::string::npos,
+          "altyazi: '%s'", ekranNova.c_str());
+    temiz();
+
+    // Başlamadan durdurulan test: çağıran ayarlarını geri alır
+    ees475::Kosucu k;
+    ees475::Ortam o = {};
+    static int bitti = 0;
+    o.ms = hookNow;
+    o.bitti = [] { bitti++; };
+    o.bellek = hookAlloc;
+    o.bilgi = eesBilgiYaz;
+    k.kur(o);
+    k.baslat(ees475::Ayar());
+    k.durdur();
+    k.adim();
+    CHECK(bitti == 1 && !k.aktif(), "baslamadan durdurma bildirilmedi (%d)", bitti);
+    k.durdur();
+    k.adim();
+    CHECK(bitti == 1, "bostayken durdurma bitti dedi");
   }
 
   printf("\nSONUC: %s (%d hata)\n", fails ? "BASARISIZ" : "GECTI", fails);

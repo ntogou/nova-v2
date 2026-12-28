@@ -2,7 +2,11 @@
 // Pin haritası 10 Ekim 2026'da lehimlenen haliyle.
 #pragma once
 
-#define FW_VERSION "2.9.36"   // 2.9.36 (21 Aralık): vedadan sonra yeniden uyanınca Nova kendiliğinden vedalaşmaz; 2.9.35 (21 Aralık): gpt-live-1.2 (reddedilirse 1.1'e döner), Türkçe sesler yaz/orkun ve 8 yeni ses, speech_eagerness ayarı; 2.9.34 (16 Aralık): EES475 test kipi (G.711, ses biçimi seçimi, Opus ayarı, cümle deposu, ölçüm kaydı, NovaTest); 2.9.33 (4 Aralık): özel "Hey Nova" modeli (microWakeWord, yapay sesle eğitilmiş v3); 2.9.32: ekran DMA çökmesi düzeltildi; 2.9.31: uyandırma örneği kaydı
+#define NOVA_YEDEK_UYANMA 1   // 0: Espressif'in hazır "Hey Nova" modeli bağlanmaz (yalnız ölçüm sürümleri)
+#define FW_VERSION "2.9.41"
+// 2.9.41 (28 Aralık): ses açılınca Nova kendi yankısını söz sanıp susmaz (kapı yeniden öğrenir, yazısız hızlı kesme geri
+// alınır), hoparlör tepesi sınırlı, 'a' ölçümü en yüksek temiz sesi bulur; teşekkür oturumu kapatmaz; ekran çizimi ~3 kat
+// hafif; atılganlık (eagerness) sesle değişir. Önceki sürümlerin notları git geçmişinde.
 
 // ---------- Pinler ----------
 // Sağ amfi (MAX98357A)
@@ -49,7 +53,8 @@
 // Görüntü ters duruyorsa 1 yerine 3 yap (yatay kullanım).
 #define TFT_ROTATION   1
 #define TFT_SPI_HZ     16000000   // elle çekilmiş tellerde güvenli hız; sorun yoksa 27000000 yapılabilir
-#define UI_FPS         20
+#define UI_FPS         20      // 2.9.41 (30 idi): kazanılan süre ağa ve sese kalsın; kare pahalıysa ui.cpp yavaşlar
+#define UI_FPS_RTC     14      // WebRTC'de konuşurken (2.9.37): ekran çekirdek 0'ın %22'sini alıyordu, Opus da orada
 // 2.9.30: kare ekrana ESP-IDF spi_master ve DMA ile gidebilir. 2.9.30-31'de kartta SPI kesmesinde çöktü (4 Aralık);
 // 2.9.32'den beri yoklamalı (kesmesiz) ve panelde "Ekran DMA" ile açılır, varsayılan kapalı (eski yol: Adafruit).
 // Açıkken kart çökerse sonraki açılışta kendiliğinden kapanır. 0: DMA kodu hiç derlenmez.
@@ -79,6 +84,7 @@
 #define SPK_RATE           24000
 #define SPK_BLOCK          240      // 10 ms
 #define SPK_PREBUF_MS      120      // çalmaya başlamadan önce biriken ses
+#define SPK_YENIDEN_MS     130      // cevabın ortasında boşalınca bu kadar ses gelince sürer (geciken paketler toplu gelir) (2.9.41)
 // Sunucu sesi gerçek zamandan hızlı yollayabilir: uzun bir cevabın tamamı tamponda bekleyebilir.
 #ifndef SPK_RING_MS
 #define SPK_RING_MS        60000    // çalma tamponu (PSRAM'de 2,9 MB)
@@ -98,6 +104,10 @@
 // bozulma; 17 Ekim: %70 üstünde yankı 11 dB artıyor, bastırma düşüyor). Bozulmuş ses yankı silmeyle de
 // silinemiyor. 18 Ekim: kullanıcı tavanın 3 dB aşağı çekilmesini seçti (%100 artık amfiyi bozmasın).
 #define SPK_CEILING_DB     -3.0f
+// 2.9.41: hoparlöre giden gerçek tepe (ses ayarından sonra). %80'in tepesi (0,64 x -3 dB = -6,9 dBFS) temiz: 1 kHz üstü
+// yankı 12-14 dB bastırılıyor; %100'de (-3 dBFS) 2-5 dB (842 kayıt satırı, pil 3,2-4,2 V). Üstü yumuşak kırpılır, kırpma
+// yankı referansında da olduğu için silinebilir. Tek sebep tepe olmayabilir: 'a' ölçümünün kademeleri gösterir.
+#define SPK_OUT_MAX_DB     -6.9f
 #define SPK_HPF_HZ         150.0f   // hoparlörün veremediği alt frekanslar atılır
 #define DEFAULT_BRIGHTNESS 80       // 0-100
 
@@ -112,7 +122,11 @@
 #define HOSTNAME           "nova"   // ağdaki adı: http://nova.local, Arduino IDE'de "nova at ..."
 // Kart art arda bu kadar çökerse güvenli kipte açılır (yalnızca WiFi + kayıt sayfası + kablosuz yükleme)
 #define SAFE_MODE_CRASHES  3
-#define STATUS_INTERVAL_MS 5000
+// Kayıt satırları (2.9.37): 64 KB'lık kayıt konuşmaya kalsın diye düzenli satırlar seyrek yazılır. "Ayrıntılı kayıt"
+// (panel ya da 'v') açıkken eskisi gibi 5 sn'de bir ve olay olay yazılır: sorun ararken.
+#define STATUS_INTERVAL_MS 5000     // ayrıntılı kayıtta (uykuda 6 katı)
+#define STATUS_SADE_MS     30000    // normalde, oturumda
+#define STATUS_UYKU_MS     600000   // normalde, uykuda
 
 // ---------- Konuşma modeli: OpenAI GPT-Live ----------
 // ChatGPT uygulamasındaki sesli sohbetin modeli (API'de 10 Eylül 2026'dan beri). Aynı anda dinleyip
@@ -191,11 +205,12 @@
 // SPK_PREBUF_MS'ten fazla ses biriktirilir. Büyütmek takılmayı azaltır, cevabı o kadar geciktirir.
 // "[nova] cevap bitti: ... akışta N duraklama" satırındaki N yüksekse büyüt.
 #ifndef GPTLIVE_PREBUF_MS
-#define GPTLIVE_PREBUF_MS  300
+#define GPTLIVE_PREBUF_MS  230   // 2.9.41: 100 ms'lik paket 64 + 36 ms çözülür; 36+100+100 = 236 da yetsin (300'de cevapların üçte biri 4. paketi bekliyordu)
 #endif
 // Cevabın ortasında ses ağdan geç gelirse (hoparlör tamponu boşalır, takılma duyulur) ön tampon o oturumda
 // 150 ms'lik adımlarla en çok buna kadar büyütülür (2.6.2; iki kayıtta ~40 cevabın 2'sinde görüldü).
 #define GPTLIVE_PREBUF_MAX_MS 650
+#define GPTLIVE_PREBUF_IYI_TUR 4   // takılmadan biten bu kadar cevaptan sonra ön tampon 75 ms küçülür (2.9.37)
 // Hoparlör boşaldığında akışta (sessiz parçalar dahil) bundan uzun boşluk varsa ses ağdan geç gelmiş sayılır
 // ve ön tampon büyütülür; yoksa model duraksamıştır, ön tampon değişmez (2.8.1).
 // Ağ birikmesi (2.9.2): ping (ya da cevabı gelmeyen pingin yaşı) GPTLIVE_LAG_HOLD_MS boyunca GPTLIVE_LAG_RTT_MS'in
@@ -226,7 +241,7 @@
 #define GPTLIVE_LOWRATE_KEEP_MS (10UL * 60 * 1000)
 #endif
 #ifndef GPTLIVE_NET_GAP_MS
-#define GPTLIVE_NET_GAP_MS 250
+#define GPTLIVE_NET_GAP_MS 180   // 2.9.41: paketler 100 ms'de bir gelir, kartta takılmalar 230-244 ms (250 iken model duraksaması sayılırdı)
 #endif
 // Hoparlör sustuktan (yukarıdaki süre) sonra mikrofon açılır ama cevap hemen "bitti" sayılmaz: model
 // cümle aralarında yarım saniyeyi aşan duraklamalar yapıyor. Bu kadar süre ses gelmezse cevap bitmiş
@@ -265,9 +280,6 @@
 #endif
 #define GPTLIVE_USD_PER_MIN 0.05f   // ses katmanının dakika ücreti (11 Ekim 2026 fiyat sayfası)
 
-// 'o' ile yeni ses seçilince Nova bu yazılı soruyla bağlanıp kendini tanıtır
-#define VOICE_SAMPLE_PROMPT "Yeni sesinle kendini iki kısa cümleyle tanıt."
-
 // Modele giden mikrofon sesinin yükseltilmesi (256 = 1x, 512 = 2x)
 #define MIC_UPLINK_GAIN_Q8 512
 // Yükseltilmiş seste bu tepeyi aşan çerçeve yerel olarak "ses var" sayılır. Yalnızca
@@ -288,19 +300,24 @@
 #ifndef LINK_MAX_QUIET_MS
 #define LINK_MAX_QUIET_MS  90000
 #endif
+// Ücret sınırı (2.9.40): odada televizyon ya da sohbet varken her yazı uyku sayacını baştan kuruyor, oturum saatlerce ücretli
+// açık kalabiliyordu (~3 $/saat). Nova bu kadar süredir hiç cevap vermediyse, yazı gelse de oturum kapanır ("bekle"de iki katı).
+#ifndef LINK_CEVAPSIZ_MS
+#define LINK_CEVAPSIZ_MS 300000
+#endif
+// Tek konuşmanın üst sınırı: aşılınca ilk sessizlikte kapanır; "Hey Nova" ile kaldığı yerden sürer. En uzun gerçek konuşma 11 dk.
+#ifndef LINK_KONUSMA_EN_COK_MS
+#define LINK_KONUSMA_EN_COK_MS 3600000
+#endif
 // Söz bittikten sonra cevap gelmezse (ve arka model çalışmıyorsa) "düşünüyor" en çok bu kadar gösterilir
 #ifndef LINK_THINK_MAX_MS
 #define LINK_THINK_MAX_MS  3500
-#endif
-// Nova sustuktan sonra mikrofonu açmadan önceki bekleme
-#ifndef LINK_POST_SPEECH_GUARD_MS
-#define LINK_POST_SPEECH_GUARD_MS 350
 #endif
 // ---------- Uyandırma sözü ("Hey Nova") ----------
 // Espressif'in hazır wn10_heynova modeli (heynova_model.c). Serial'de / sayfada 'n' ile kapalı / normal /
 // hassas / çok hassas; seçim kartta saklanır, bu yalnızca ilk açılışın varsayılanı.
 // Hassas kipler daha çok yakalar, daha sık yanlış uyanır (yanlış uyanma ~25 sn'lik boş oturum demek).
-#define WAKE_DEFAULT_MODE  3      // 0 kapalı, 1 normal, 2 hassas, 3 çok hassas ('n' ile sırayla)
+#define WAKE_DEFAULT_MODE  1      // 0 kapalı, 1 normal, 2 hassas, 3 çok hassas ('n' ile sırayla)
 // Oturum kapandıktan sonra motor bu kadar bekleyip kurulur (Nova'nın son sözünün yankısı sönsün)
 #ifndef WAKE_HOLDOFF_MS
 #define WAKE_HOLDOFF_MS    1500
@@ -333,25 +350,10 @@
 #define ECHO_DELAY_MAX      4800   // ölçümde aranan en büyük gecikme (300 ms)
 #define ECHO_GATE_MARGIN_DB 8.0f   // Nova konuşurken kapı, ölçülen artık yankının bu kadar üstünde açılır
 #define ECHO_GATE_HANG_MS   250    // kapı açıldıktan sonra açık kalma (hece aralarında kesilmesin)
-// Araya girme: Nova konuşurken senin net sözün görülünce Nova'nın sesi bu kadar kısılır (0 = kapalı); gerçek
-// kelimenin yazısı gelince cihaz keser (GPTLIVE_DEVICE_CUT 2). Onay sesinde ya da gülmede kesilmez; bu süre net söz
-// gelmezse ses geri açılır.
-// 2.8.7-2.8.8: kısma eşiğe yaklaşan sese bakıyordu, Nova'nın kendi yankısıyla da tetikleniyordu; kullanıcı beğenmedi,
-// 2.8.9'da kapandı. 2.9.16: hemen kıs, kelimede sus; yalnızca net söz tetikler
-// (kapı açık ve çıkış eşiğin ECHO_DUCK_NET_DB üstünde, ardışık ECHO_DUCK_NET_N parça). Kesme 28 Kasım'da kelimenin
-// yazısını beklediği için sözün başından ~1,5-2 sn sonra oluyordu; kısma ~0,1-0,2 sn'de.
-// 2.9.17: yine kapalı. Kullanıcı kendi "hı hı"sında Nova'nın sesinin düşmesini istemedi; kesme kelimeyi bekliyor.
-#ifndef ECHO_DUCK_DB
-#define ECHO_DUCK_DB        0.0f
-#endif
-#define ECHO_DUCK_HOLD_MS   400
-#define ECHO_DUCK_NET_DB    10.0f
-#define ECHO_DUCK_NET_N     3
-// Kısma adayı: kapı eşiğinin bu kadar dB altına kadar yaklaşan ses, ardışık bu kadar parça (32 ms) sürerse.
-// Kapı açılınca da kısılır. "[yankı] ... kısma N (boşa M)": M, kapı hiç açılmadan biten kısma (yankıyla
-// tetiklenmiş ya da kullanıcı çok kısık); M çoksa eşiğe yaklaşmayı küçült ya da parça sayısını artır.
-#define ECHO_DUCK_NEAR_DB   4.0f
-#define ECHO_DUCK_NEAR_N    3
+// "Net söz": Nova konuşurken kapı eşiğinin bu kadar dB üstünde, ardışık bu kadar parça (32 ms) süren ses.
+// Hızlı kesme bunun birikmiş süresine bakar. (2.8.7-2.9.16'daki ses kısma 2.9.37'de kaldırıldı.)
+#define ECHO_NET_DB    10.0f
+#define ECHO_NET_N     3
 // Kapı açılınca, kapalıyken sıfırlanmış son bu kadar ms'lik ses de gönderilir: sözün başı kaybolmaz (0 = kapalı)
 #ifndef ECHO_LOOKBACK_MS
 #define ECHO_LOOKBACK_MS    256
@@ -382,7 +384,44 @@
 // Hibrit hızlı kesme (2.9.25): Nova konuşurken kesintisiz net söz bu süreyi (ms) aşarsa döküm beklenmeden
 // yumuşakça kesilir; kısa "hı hı" / "okay" (200-350 ms) kesilmez. 0 = kapalı (hep dökümü bekler).
 #ifndef GPTLIVE_FAST_CUT_MS
-#define GPTLIVE_FAST_CUT_MS 550
+#define GPTLIVE_FAST_CUT_MS 800
+#endif
+// 2.9.37: 550 -> 800. Döküm söz başladıktan 1,2-2,5 sn sonra geliyor; 550 ms'de "değil mi" gibi bir onay da
+// (500-700 ms) yazısı görülmeden Nova'yı kesiyordu.
+// Ön kayıt (2.9.37): "Hey Nova"dan sonra bağlanırken (4-6 sn) söylenenler PSRAM'de tutulur, oturum açılınca modele
+// gider; hazır sesini beklemek gerekmez. 0 = kapalı (eski davranış: bağlanırken mikrofon atılır).
+#ifndef ON_KAYIT_MS
+#define ON_KAYIT_MS 8000
+#endif
+#define ON_KAYIT_YUKSEK   4    // en az bu kadar yüksek çerçeve (4 x 80 ms) yoksa söz sayılmaz, kayıt atılır
+#define ON_KAYIT_KUYRUK   3    // baştaki bu kadar çerçeve sayılmaz: "Hey Nova"nın son hecesi olabilir
+#define ON_KAYIT_SES_PAY_MS 180  // uyanma sesinin süresine eklenir: hoparlör -> mikrofon ~82 ms + odadaki kuyruk
+#define ON_KAYIT_PAY      3    // sözün başından önce gönderilen çerçeve
+#define ON_KAYIT_ONDE_MS  4000 // 2.9.40: gerçek zamanın en çok bu kadar önünde gider (sunucu 5 sn'yi aşan yığını reddediyor: LiveKit gpt_live.py)
+// 2.9.37: yarım gelen döküm onaya dönüşebilecekse ("Değ" -> "değil mi") kesmeden önce devamı bu kadar ms beklenir.
+// 2.9.39: kesme geri alınabilir. Kısa ya da yazısı henüz gelmemiş sözde ses atılmaz, bekletilir. Model konuşmayı sürdürür
+// ve kullanıcı susarsa bu süreden sonra Nova kaldığı yerden devam eder (0 = her kesme kesin, eski davranış). Ölçü:
+// 21 Aralık kaydında model 11 kesmenin 7'sinde 1008 ms içinde sustu, 4'ünde 1731 ms ve sonrasına kadar sürdü.
+#define SADE_SURE_MS (30UL * 60 * 1000)   // sadeleşen ayar bu kadar sonra yeniden tam denenir (2.9.39)
+#define AG_YAZMA_MS 5000               // gönderim bu kadar hiç ilerlemezse bağlantı yenilenir (2.9.39; önce 15 sn)
+#define TLS_BILET_YENILE_MS (6UL * 60 * 60 * 1000)   // boştayken TLS bileti bu kadar sonra yenilenir (2.9.39)
+#define LINK_WIFI_BEKLE_MS 8000        // bağlanırken WiFi yoksa bu kadar beklenir (2.9.39)
+#ifndef GPTLIVE_GERI_AL_MS
+#define GPTLIVE_GERI_AL_MS 1200
+#endif
+#define GPTLIVE_TUT_EN_COK_MS 5000     // bu kadar bekletildiyse karar kesmedir
+// Yazısız hızlı kesmede model susmuşsa karar anı: yankı bitmiş, gerçek sözün yazısı büyük olasılıkla gelmiştir (34 dökümün 31'i
+// söz başlangıcından 1,9 sn içinde geldi) (2.9.41)
+#define GPTLIVE_TUT_YANKI_MS 1000
+#define GPTLIVE_HIZLI_YASAK_MS 60000   // yazısız hızlı kesme geri alınınca bu kadar süre yalnızca yazı keser (2.9.41)
+#define GPTLIVE_FAST_CUT_ONAY_MS 1600  // yazısı onay ya da yankı çıkan sözde hızlı kesme bu kadar net söz ister
+#ifndef GPTLIVE_SOZ_BEKLE_MS
+#define GPTLIVE_SOZ_BEKLE_MS 700
+#endif
+// 2.9.37 (deneme, panelden / "/kesme model"): Nova'yı sesle cihaz hiç kesmez, susma kararı modelindir; kullanıcıyla
+// aynı anda konuşabilir. Düğmeyle kesme her zaman çalışır.
+#ifndef GPTLIVE_KESME_MODELDE
+#define GPTLIVE_KESME_MODELDE 0
 #endif
 // 2.9.28: söz EchoGate::net ile başladıktan sonra yankı silme çıkışı eşiğin bu kadar dB üstündeyse sözün devamı
 // sayılır (echo_math.h NetSozSayac). Sızan yankı eşiğin 0-5 dB üstünde, araya giren kullanıcı 15-25 dB.
@@ -423,6 +462,21 @@
 // "kendine iyi bak" burada yok: Nova onu birine selam iletirken de söylüyor.
 #define NOVA_FAREWELLS     "gorusuruz"
 #define NOVA_BYE_MAX_WORDS 5
+// 2.9.41: Nova'nın vedası tek başına kapatmaz; kullanıcının son sözünde de bitirme isteği olmalı. Kökler kelime başında
+// aranır ("kapat" -> "kapatabilirsin"), kelimeler tam eşleşir ("bay" -> "bayağı" değil). Yoksa oturum açık kalır ve
+// LINK_VEDA_KAPANIS_MS konuşulmazsa kapanır. Teşekkür bilerek yok: konu kapanır, konuşma kapanmaz.
+#define NOVA_BYE_KOKLER    "gorusur", "goruselim", "gorusmek uzere", "kapat", "kapan", "bitirelim", "bitirebil", "hosca", \
+                           "iyi gece", "iyi aksam", "iyi uyku", "iyi gunler", "hayirli gece", "allah rahatlik", "allahaismarla", \
+                           "ismarladik", "saglicakla", "kendine iyi", "kendine dikkat", "hadi eyvallah", "opuyorum", "optum", \
+                           "gideyim", "gidiyorum", "gidiyom", "gidece", "gidice", "gitmem ", "kactim", "kaciyo", "kacayim", "cikiyorum", \
+                           "cikmam ", "yatayim", "yatiyo", "yataca", "yatica", "uyuyayim", "uyuyaca", "uyuca", "hadi ben", \
+                           "simdilik", "bu kadar yeter", "yeter bu kadar", "sonra konus", "yarin konus", "musaade", \
+                           "sus artik", "baybay", "goodbye", "good night", "see you"
+#define NOVA_BYE_KELIMELER "sus", "susun", "sussana", "bay", "bye", "git", "uyu", "yat", "kapa", "gorus", "bitir", "kacar", "ciao"
+// Nova vedalaştı ama kullanıcı vedalaşmadı: oturum bu kadar sessizlikten sonra kapanır (soruyla bitse de)
+#ifndef LINK_VEDA_KAPANIS_MS
+#define LINK_VEDA_KAPANIS_MS 6000
+#endif
 // 2.9.36: önceki oturum vedayla bittiyse yeni oturumun geçmişinin sonuna developer rolüyle eklenir. Yoksa model
 // taşınan geçmişteki "Görüşürüz"e cevap verip yeniden vedalaşıyordu.
 #define GPTLIVE_BYE_NOTE   "Önceki konuşma vedalaşılarak bitti. Kullanıcı seni şimdi yeniden çağırdı; bu yeni bir " \

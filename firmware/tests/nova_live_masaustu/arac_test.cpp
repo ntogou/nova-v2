@@ -3,10 +3,12 @@
 #include "araclar.h"
 #include "hava.h"
 #include "notcikar.h"
+const char *notBekleyenMetin();
 #include "gundem.h"
 #include "agistek.h"
 #include "isiolcer.h"
 #include "sestarzi.h"
+#include "kisilik.h"
 #include "sozkesme.h"
 #include "utf8kopya.h"
 #include "config.h"
@@ -150,6 +152,10 @@ int main() {
   CHECK(has(r, "20.10 09:15"), "%s", r.c_str());
   r = arac("set_alarm", "{\"time\":\"25:00\",\"label\":\"x\"}");
   CHECK(has(r, "Hata"), "%s", r.c_str());
+  for (const char *d : {"yarın", "28.10.2026", "2026-02-31"}) {           // 2.9.39: anlaşılmayan gün sessizce bugüne kurulmaz
+    r = arac("set_alarm", (std::string("{\"time\":\"09:15\",\"date\":\"") + d + "\",\"label\":\"x\"}").c_str());
+    CHECK(has(r, "Hata") && hafiza::zamanlayiciSayisi() == 4, "%s: %s", d, r.c_str());
+  }
   r = arac("list_timers", "{}");
   CHECK(has(r, "#1 zamanlayıcı: çay (14:40, 10 dk sonra); #3 alarm: ilaç (15:00, 30 dk sonra); #2 alarm: uyan (yarın 08:00); #4 alarm: toplantı (20.10 09:15)"), "%s", r.c_str());
   r = arac("cancel_timer", "{\"query\":\"ilaç\"}");
@@ -176,6 +182,14 @@ int main() {
   CHECK(parlak == 5, "parlaklik %d", parlak);
   r = arac("change_setting", "{\"setting\":\"wake_sensitivity\",\"value\":\"very_sensitive\"}");
   CHECK(sonAyar == "wake_sensitivity=very_sensitive", "%s", sonAyar.c_str());
+  // 2.9.41: atılganlık (speech_eagerness) sesle değişir. Ses modeli aracı görmez: ayarın adı talimatta da geçmeli
+  r = arac("change_setting", "{\"setting\":\"speech_eagerness\",\"value\":\"low\"}");
+  CHECK(sonAyar == "speech_eagerness=low", "%s", sonAyar.c_str());
+  CHECK(strstr(ARAC_TANIMLARI, "\"voice\",\"speech_eagerness\"]"), "atilganlik arac taniminda yok");
+  CHECK(strstr(GPTLIVE_NOTU, "eagerness") && strstr(CIHAZ_NOTU, "eagerness"), "atilganlik talimatta yok");
+  CHECK(!strstr(CIHAZ_NOTU, "sözünü \"Görüşürüz.\" ile bitir"), "talimat tesekkurde vedalas diyor");
+  CHECK(sestarzi::atilganCoz("low") == 1 && sestarzi::atilganCoz("orta") == 2 && sestarzi::atilganCoz("high") == 3 &&
+        sestarzi::atilganCoz("varsayilan") == 0 && sestarzi::atilganCoz("cok") == -1, "atilganlik degerleri");
   r = arac("bilinmeyen_arac", "{}");
   CHECK(has(r, "Hata"), "%s", r.c_str());
 
@@ -292,12 +306,37 @@ int main() {
     const char *SIL = "{\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"{\\\"ekle\\\":[],\\\"sil\\\":[\\\"#1\\\"]}\"}]}]}";
     n = notCevabiUygula(SIL, strlen(SIL), 20261018, rapor, sizeof(rapor));
     CHECK(n == 1 && hafiza::notSayisi() == 1 && has(rapor, "Karabaş"), "silme: %d, %s", n, rapor);
+    // 2.9.39: model yalnızca "#numara" ile siler
+    int n0 = hafiza::notSayisi();
+    for (const char *q : {"hepsi", "Kullanıcı", "#", "#1a"}) {
+      std::string j = std::string("{\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"{\\\"ekle\\\":[],\\\"sil\\\":[\\\"") + q + "\\\"]}\"}]}]}";
+      notCevabiUygula(j.c_str(), j.size(), 20261018, rapor, sizeof(rapor));
+      CHECK(hafiza::notSayisi() == n0, "model '%s' ile not sildi", q);
+    }
     const char *BOS = "{\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"{\\\"ekle\\\":[],\\\"sil\\\":[]}\"}]}]}";
     n = notCevabiUygula(BOS, strlen(BOS), 20261018, rapor, sizeof(rapor));
     CHECK(n == 0 && has(rapor, "yeni not yok"), "bos: %s", rapor);
     const char *HATA = "{\"error\":{\"message\":\"model yok\"},\"status\":\"failed\"}";
     CHECK(notCevabiUygula(HATA, strlen(HATA), 0, rapor, sizeof(rapor)) < 0 && has(rapor, "model yok"), "hata: %s", rapor);
     arac("forget", "{\"query\":\"all\"}");
+  }
+
+  printf("== 2.9.40) dolu bekleyenin arkasına yeni konuşma: en eskisi atılır, yenisi tam kalır; ağ hatası bellek düzenini değiştirmez\n");
+  {
+    for (int d = 0; d < 60; d++) {                 // farklı boylar: kesme noktası Türkçe harfin ortasına da denk gelsin
+      for (int i = 0; i < 90; i++) notKonusmaEkle(true, (std::string("Şöyle güzel bir günde çok uzun uzadıya konuştuğum ığdır") + std::string(i % 7 + d % 5, 'x')).c_str());
+      notOturumBitti();
+      for (int i = 0; i < 3 + d % 9; i++) notKonusmaEkle(false, "Öyle mi, çok iyi.");
+      notKonusmaEkle(true, "Hatırla: yedek anahtar çekmecede duruyor.");
+      notOturumBitti();
+      std::string b = notBekleyenMetin();
+      size_t p = b.find("Hatırla: yedek anahtar çekmecede duruyor.");
+      CHECK(p != std::string::npos && b.compare(0, 11, "Kullanıcı") >= 0 && (b.rfind("Kullanıcı: ", 0) == 0 || b.rfind("Nova: ", 0) == 0) && b.size() < 8192,
+            "bekleyen (%zu): basi '%.30s'", b.size(), b.c_str());
+      if (p == std::string::npos) break;
+    }
+    CHECK(tlsAgHatasi(false, 0) && tlsAgHatasi(false, -0x7F00) && tlsAgHatasi(true, -1) && tlsAgHatasi(true, -0x52) && tlsAgHatasi(true, -0x7280), "ag hatasi");
+    CHECK(!tlsAgHatasi(true, -0x7F00) && !tlsAgHatasi(true, -0x7180), "bellek/sifre hatasi ag sayildi");
   }
 
   printf("== 11) HTTP cevabı ayırma ve parçalı (chunked) gövde\n");
@@ -459,12 +498,22 @@ int main() {
   printf("== araya girme: onay sesi mi, gerçek söz mü (2.9.7)\n");
   {
     const char *onay[] = {"hı hı", "Hı hı.", "evet", "Evet evet", "tamam tamam", "Mm-hmm", "yeah", "ok", "Aynen.", "hmm",
-                          "Hıhı", "", "  , . ", "peki", "Doğru", "anladım", "Okay"};
+                          "Hıhı", "", "  , . ", "peki", "Doğru", "anladım", "Okay",
+                          "Hım", "hım hım", "Değil mi?", "di mi", "dimi", "Öyle mi", "aynen öyle", "evet, değil mi"};
     for (const char *t : onay) CHECK(!sozkesme::gercekSoz(t), "onay gercek soz sayildi: '%s'", t);
-    const char *gercek[] = {"dur", "Neye", "Bunları", "aynen öyle", "dur bir saniye", "hı hı ama", "Stop", "bekle",
+    const char *gercek[] = {"dur", "Neye", "Bunları", "öyle değil", "dur bir saniye", "değil", "Değil ki", "di", "mi", "hı hı ama", "Stop", "bekle",
                             "Sineğe diyorum", "Tamam. Mm-hmm ama bekle", "evet de", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"};
     for (const char *t : gercek) CHECK(sozkesme::gercekSoz(t), "gercek soz onay sayildi: '%s'", t);
     CHECK(!sozkesme::gercekSoz(nullptr), "bos isaretci");
+    // 2.9.37: yarım gelen döküm. Onaya dönüşebilecek parça bekletilir, dönüşemeyecek olan hemen keser
+    using namespace sozkesme;
+    const char *bekle[] = {" Değ", " Değil", " Değil ", " Değil m", " D", " Tam", "Evet, değ", " Do"};
+    for (const char *t : bekle) CHECK(karar(t, false) == BEKLE, "beklemedi (%d): '%s'", karar(t, false), t);
+    const char *hemen[] = {" Dur", " Sus", " Kes", " Bekle", " Hayır", " Değil ki", " Değ ", " Tamam ama", " Stop"};
+    for (const char *t : hemen) CHECK(karar(t, false) == GERCEK, "hemen kesmedi (%d): '%s'", karar(t, false), t);
+    const char *onayY[] = {" Hım", " Değil mi", " Değil mi?", " Evet", " Öyle mi"};
+    for (const char *t : onayY) CHECK(karar(t, false) == ONAY_SOZU, "onay degil (%d): '%s'", karar(t, false), t);
+    CHECK(karar(" Değ", true) == GERCEK && karar(" Değil", true) == GERCEK, "devami gelmeyen yarim soz");
   }
 
   printf("== konuşma tarzı: panel değerleri ve talimat satırı (2.9.5)\n");

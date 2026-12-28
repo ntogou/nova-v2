@@ -21,6 +21,11 @@ idf_component_register(SRCS "nova_ana.cpp" ${nova_kaynak}
                        LDFRAGMENTS ${nova_lf})
 # Arduino IDE çizimi gnu++2a ile derliyor (esp32s3-libs/flags/cpp_flags); aynısı
 target_compile_options(${COMPONENT_LIB} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-std=gnu++2a>)
+# 2.9.37: sürekli çalışan ses, çizim ve base64 kodu hız için -O2 (geri kalanı sdkconfig'deki gibi -Os: önbellek 16 KB)
+set_source_files_properties(${N}/audio.cpp ${N}/ekran.cpp ${N}/gptlive.cpp PROPERTIES COMPILE_OPTIONS "-O2")
 if(DEFINED ENV{NOVA_RTC})
   target_compile_definitions(${COMPONENT_LIB} PRIVATE NOVA_RTC=1)
 endif()
+
+# 2.9.36-ees2: WiFi alma tamponu sayısı (nova_ana.cpp)
+target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_wifi_init")

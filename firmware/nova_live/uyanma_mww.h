@@ -39,7 +39,6 @@ class Motor {
   bool kur(const Model &m, void *(*al)(size_t), void (*ver)(void *), uint32_t (*saatUs)() = nullptr);
   void kaldir();
   bool kurulu() const { return yorumlayici_ != nullptr; }
-  void esikAyarla(uint8_t e) { esik_ = e; }
   uint8_t esik() const { return esik_; }
   // 16 kHz mono ses; söz duyulunca true (sonra ISINMA kadar yeniden karar verilmez)
   bool besle(const int16_t *pcm, size_t n);

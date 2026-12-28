@@ -59,6 +59,8 @@ class Loudness {
   // Kazancı çalışırken değiştirir (sağlayıcıların ses seviyesi farklı). Süzgeç ve sınırlayıcı durumu korunur.
   void setBoostDb(float boostDb) { boost_ = powf(10.0f, boostDb / 20.0f); }
   float ceiling() const { return ceil_; }
+  // Hoparlöre giden gerçek tavan (ses ayarından sonra; 1 = kapalı). Kırpma yankı referansından önce olur (2.9.41).
+  void setOutMax(float m) { outMax_ = m < 0.05f ? 0.05f : (m > 1.0f ? 1.0f : m); }
 
   // Tek kanal, yerinde çalışabilir (in == out olabilir).
   void process(const int16_t *in, int16_t *out, size_t n) {
@@ -93,6 +95,11 @@ class Loudness {
       float o = d * gain_;
       if (o > ceil_) o = ceil_; else if (o < -ceil_) o = -ceil_;  // emniyet: kazanç tam yetişmediyse
       o *= vol_;
+      // 4) yumuşak kırpıcı (2.9.41): hoparlöre giden tepe outMax_'ı geçmez
+      if (outMax_ < 1.0f) {
+        float m = fabsf(o), diz = 0.7f * outMax_, pay = 0.3f * outMax_;
+        if (m > diz) o = copysignf(diz + pay * tanhf((m - diz) / pay), o);
+      }
 
       int32_t v = (int32_t)lrintf(o * 32767.0f);
       out[i] = (int16_t)(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
@@ -108,7 +115,7 @@ class Loudness {
   void statsEnable(bool on) { statsOn_ = on; }      // sessiz bloklar ortalamayı düşürmesin diye
 
  private:
-  float fs_ = 24000, boost_ = 1, ceil_ = 1, rel_ = 0.999f, atk_ = 0.1f, vol_ = 1.0f;
+  float fs_ = 24000, boost_ = 1, ceil_ = 1, rel_ = 0.999f, atk_ = 0.1f, vol_ = 1.0f, outMax_ = 1.0f;
   int look_ = 72;
   float b0_ = 1, b1_ = 0, b2_ = 0, a1_ = 0, a2_ = 0, s1_ = 0, s2_ = 0;
   float dly_[kMaxLook];

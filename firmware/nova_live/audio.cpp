@@ -6,6 +6,7 @@
 //              pinlerine birden yönlendiriliyor. Amfilerin SD pini boşta
 //              olduğu için (L+R)/2 çalıyorlar; iki kanala aynı örnek yazılır.
 #include "audio.h"
+#include "link.h"
 #include "netlog.h"
 #include <math.h>
 #include "play_engine.h"
@@ -33,6 +34,11 @@ extern "C" {
 static i2s_chan_handle_t txChan = nullptr;
 static i2s_chan_handle_t rxChan = nullptr;
 static QueueHandle_t micQ = nullptr;
+static const int MIC_Q_N = 6;                 // en az derinlik (480 ms; PSRAM yoksa)
+// 2.9.39: oturumda 3 sn. Ağ takılınca gönderim bekliyor; 480 ms'de sözün ortası atılıyordu (21 Aralık: 39 parça, ~3 sn)
+static const int MIC_Q_OTURUM = 38;
+static int micQKap = MIC_Q_N;                 // kuyruğun gerçek boyu (ön kayıt için büyük, PSRAM'de)
+static volatile int micQSinir = MIC_Q_N;      // şu an izin verilen derinlik (micDerinKuyruk)
 static TaskHandle_t playH = nullptr, micH = nullptr;
 static volatile bool running = false;
 static volatile uint32_t micDrops = 0;
@@ -41,8 +47,9 @@ static PlayEngine engine;
 static uint8_t *ringMem = nullptr;
 static size_t ringCap = 0;
 static volatile int volumePct = DEFAULT_VOLUME;
+static volatile bool kapiOgren = false;       // ses açıldı: kapı artık yankının oranını yeniden öğrensin (2.9.41)
 
-static volatile uint16_t lvlMic = 0, lvlSpk = 0, lvlMicL = 0, lvlMicR = 0;
+static volatile uint16_t lvlSpk = 0, lvlMicL = 0, lvlMicR = 0;
 static Loudness loud;        // çalma yolunda: süzgeç + kazanç + sınırlayıcı + ses ayarı
 
 // ---------- hoparlör arayüzü ----------
@@ -52,10 +59,13 @@ void spkSoftFlush(int fadeMs) {
   if (fadeMs <= 0) engine.flush();
   else engine.softFlush((size_t)SPK_RATE * (size_t)fadeMs / 1000);
 }
+void spkHold(int fadeMs) { engine.hold((size_t)SPK_RATE * (size_t)fadeMs / 1000); }
+void spkResume() { engine.resume(); }
 void spkMarkEnd() { engine.markEnd(); }
 
 void spkSetVolume(int percent) {
   percent = constrain(percent, 0, 100);
+  if (percent > volumePct) kapiOgren = true;
   volumePct = percent;
   // Kulağa doğrusal gelsin diye karesel eğri: %50 = 0.25 (V1'deki seviye)
   float g = percent / 100.0f;
@@ -70,7 +80,6 @@ bool audioIsPlaying() { return engine.isActive(); }
 bool audioTakePlayStart() { return engine.takeStart(); }
 bool audioTakePlayEnd() { return engine.takeEnd(); }
 
-uint16_t micLevel()      { return lvlMic; }
 uint16_t spkLevel()      { return lvlSpk; }
 uint16_t micLevelLeft()  { return lvlMicL; }
 uint16_t micLevelRight() { return lvlMicR; }
@@ -126,11 +135,7 @@ static bool refStamp(int64_t &us, uint32_t &tot) {
   return false;
 }
 
-// Ses kısma (2.8.7): mikrofon görevi yazar, çalma görevi okur
-static volatile uint32_t duckUntil = 0;
-static volatile uint32_t duckOlay = 0;          // açılıştan beri kısma sayısı (kayıt satırı için, 2.9.16)
-uint32_t echoDuckEvents() { return duckOlay; }
-// 2.9.19 (ölçüm): net sözün en son başladığı an. Kısma kapalıyken de hesaplanıyor; kesmenin zaman çizgisinde
+// 2.9.19 (ölçüm): net sözün en son başladığı an. Kesmenin zaman çizgisinde
 // "ses yankı mı, gerçekten söz mü" sorusuna cihazın kendi cevabı (link.cpp [kesme] satırı).
 static volatile uint32_t netBasAt = 0;
 uint32_t echoNetSince() { return netBasAt; }
@@ -139,7 +144,6 @@ static volatile uint32_t netSpeechMs = 0;
 static echomath::NetSozSayac netSay;
 uint32_t echoNetHeldMs() { return netSpeechMs; }
 static volatile bool aecOn;
-static const float DUCK_LIN = ECHO_DUCK_DB > 0 ? powf(10.0f, -ECHO_DUCK_DB / 20.0f) : 1.0f;
 
 // ---------- çalma görevi ----------
 static void playTask(void *) {
@@ -153,16 +157,6 @@ static void playTask(void *) {
     for (int i = 0; i < SPK_BLOCK; i++) mono[i] = stereo[2 * i];
     loud.statsEnable(inPeak > 0);
     loud.process(mono, mono, SPK_BLOCK);
-    {                                           // ses kısma: kullanıcı Nova'nın üstüne konuşmaya başlıyor olabilir
-      static echomath::DuckGain dk;
-      float hedef = (aecOn && (int32_t)(duckUntil - millis()) > 0) ? DUCK_LIN : 1.0f;
-      float g0 = dk.g, g1 = dk.step(hedef);
-      if (g0 < 0.999f || g1 < 0.999f)
-        for (int i = 0; i < SPK_BLOCK; i++) {
-          float g = g0 + (g1 - g0) * (i + 1) / SPK_BLOCK;
-          mono[i] = (int16_t)lroundf(mono[i] * g);
-        }
-    }
     uint16_t peak = 0;
     for (int i = 0; i < SPK_BLOCK; i++) {
       int16_t v = mono[i];
@@ -183,7 +177,7 @@ static void playTask(void *) {
     // 1,3 sn: cümle arası duraklamada satır bölünmesin (GPT-Live yarım saniyeyi aşan duraklamalar yapıyor).
     if (inPeak > 0) { actBlocks++; quietBlocks = 0; }
     else if (actBlocks && ++quietBlocks >= 130) {
-      if (actBlocks >= 50)
+      if (actBlocks >= 50)                      // 2.9.41: her cevapta (sesin oturumdan oturuma değişip değişmediği görülsün)
         Log.printf("[ses] çalınan %.1f sn | gelen ses: tepe %.1f dB, ortalama %.1f dB | sınırlayıcı en çok %.1f dB kıstı | ses ayarı %%%d\n",
                       loud.statSamples() / (float)SPK_RATE, loud.statPeakDb(), loud.statRmsDb(), loud.statLimitDb(), (int)volumePct);
       loud.clearStats();
@@ -221,7 +215,6 @@ static volatile uint8_t liveChgPct[2] = {0, 0};
 bool micAlive(int ch) { return liveAlive[ch & 1]; }
 int micChangePct(int ch) { return liveChgPct[ch & 1]; }
 void micRetest() { micRetestReq = true; }
-int micInUse() { return micUse; }
 const char *micDiagText() { return micText; }
 
 static const int MIC_PINS[3] = {PIN_MIC_SCK, PIN_MIC_WS, PIN_MIC_SD};
@@ -242,8 +235,7 @@ static void micPinsRelease() {
 
 // Saat hatlarının (SCK, WS) sürüş gücü: 0 en zayıf (~5 mA) ... 3 en güçlü (~40 mA).
 // Hatta bir yük varsa güçlü sürüş, mikrofona ulaşan saat seviyesini biraz yükseltir.
-static volatile int micDrive = MIC_DRIVE;
-static volatile bool micAutoOff = false;     // tarama sırasında kendiliğinden test koşmasın
+static const int micDrive = MIC_DRIVE;
 static void applyMicDrive(int sck, int ws) {
   gpio_set_drive_capability((gpio_num_t)sck, (gpio_drive_cap_t)micDrive);
   gpio_set_drive_capability((gpio_num_t)ws, (gpio_drive_cap_t)micDrive);
@@ -252,8 +244,6 @@ static void applyMicDrive(int sck, int ws) {
 // Mikrofon I2S'inin örnekleme hızı. Normalde MIC_RATE (16 kHz, SCK 1,024 MHz). Mikrofonlar
 // tam hızda cevap vermezse yarı hıza (8 kHz, SCK 512 kHz) inilir ve ses yazılımda 16 kHz'e tamamlanır.
 static volatile int micRate = MIC_RATE;
-static volatile bool micCfgReq = false;      // başka görevden istenen ayar (karşılaştırma testi için)
-static volatile int micCfgHz = MIC_RATE, micCfgDrive = MIC_DRIVE;
 static void rxEnable();
 static void rxDisable();
 static void micSetClock(int hz) {
@@ -263,28 +253,13 @@ static void micSetClock(int hz) {
   rxEnable();
   micRate = hz;
 }
-void micSetConfig(int hz, int drive) {
-  micCfgHz = hz;
-  micCfgDrive = drive < 0 ? 0 : (drive > 3 ? 3 : drive);
-  micCfgReq = true;
-}
-int micClockHz() { return micRate; }
 
 // Hangi mikrofonlardan veri geldiğini anlatan metinler (bit 0 = sol, bit 1 = sağ).
 static const char *const MIC_MASK_TXT[4] = {
   "mikrofonlardan veri gelmiyor (çalışırken kesildi)",
   "sol tamam, SAĞ MİKROFONDAN VERİ YOK", "sağ tamam, SOL MİKROFONDAN VERİ YOK", "tamam"};
-// Normal ayarda değilsek durum metninin sonuna eklenen not.
-static const char *rateNote() {
-  static char b[64];
-  int hz = micRate, dr = micDrive;
-  const char *d = dr == MIC_DRIVE ? "" : (dr < MIC_DRIVE ? ", zayıf sürüş" : ", güçlü sürüş");
-  if (hz == MIC_RATE && dr == MIC_DRIVE) return "";
-  if (hz == MIC_RATE) snprintf(b, sizeof(b), " (%s)", d + 2);
-  else if (hz == MIC_RATE / 2) snprintf(b, sizeof(b), " (yarı hızda, 8 kHz%s)", d);
-  else snprintf(b, sizeof(b), " (%d Hz'de%s)", hz, d);
-  return b;
-}
+// Normal hızda değilsek durum metninin sonuna eklenen not.
+static const char *rateNote() { return micRate == MIC_RATE ? "" : " (yarı hızda, 8 kHz)"; }
 
 static void micSetPins(int sck, int ws, int sd) {
   rxDisable();
@@ -301,13 +276,11 @@ static void micSetPins(int sck, int ws, int sd) {
   applyMicDrive(sck, ws);
 }
 
-int micGetDrive() { return micDrive; }
 // Açılıştan beri sayaçlar: 250 ms'lik pencere sayısı, sol / sağ mikrofonun canlı olduğu pencereler, kesinti sayısı.
 static volatile uint32_t healthWin = 0, healthL = 0, healthR = 0, healthOutages = 0;
 void micHealth(uint32_t *windows, uint32_t *left, uint32_t *right, uint32_t *outages) {
   *windows = healthWin; *left = healthL; *right = healthR; *outages = healthOutages;
 }
-void micAutoTest(bool on) { micAutoOff = !on; }
 
 struct MicStats {
   uint32_t n;
@@ -522,8 +495,7 @@ static bool micLoopback() {
 static void micSelfTest() {
   MicStats st;
   char msg[180];
-  if (micRate != MIC_RATE) micSetClock(MIC_RATE);  // test hep tam hızda ve varsayılan sürüş gücünde yapılır
-  micDrive = MIC_DRIVE;
+  if (micRate != MIC_RATE) micSetClock(MIC_RATE);  // test hep tam hızda yapılır
   applyMicDrive(PIN_MIC_SCK, PIN_MIC_WS);
   vTaskDelay(pdMS_TO_TICKS(450));                 // mikrofonların uyanma süresi
   micProbe(500, st);
@@ -666,16 +638,6 @@ struct HighPass {
   }
 };
 
-// Saat hatlarını kısa süre 0'da tutup I2S'i yeniden başlatır. Mikrofon çipi saat kesilince
-// uykuya geçer, saat geri gelince baştan başlar.
-static void micRestartClock(int stopMs) {
-  rxDisable();
-  pinDrive(PIN_MIC_SCK, 0);
-  pinDrive(PIN_MIC_WS, 0);
-  vTaskDelay(pdMS_TO_TICKS(stopMs));
-  micSetPins(PIN_MIC_SCK, PIN_MIC_WS, PIN_MIC_SD);   // pinleri I2S'e geri bağlar, sürüş gücünü uygular, alıcıyı açar
-}
-
 // Açılış testinin hükmü tek seferliktir; mikrofonlar sonradan gidip gelebilir. Bu yüzden
 // çalışırken de her 250 ms'de bir bakılır: kanal canlı mı? Durum 1 sn (gelme) ya da 2 sn
 // (kesilme) boyunca aynı kalırsa hüküm güncellenir.
@@ -715,7 +677,6 @@ static uint32_t outageAt = 0;                   // verinin kesildiği an (yakla�
 
 static void liveApply(int mask) {
   bool wasOk = micState == MIC_OK || micState == MIC_REMAPPED;
-  bool quiet = micAutoOff;                      // karşılaştırma testi sürerken günlüğü doldurma
 #if MIC_MODE == 0
   int use = mask == 1 ? 1 : (mask == 2 ? 2 : 0);
   micUse = use;                                 // biri susarsa ses yalnızca sağlam olandan alınır
@@ -725,7 +686,6 @@ static void liveApply(int mask) {
     strlcpy(micText, MIC_MASK_TXT[0], sizeof(micText));
     micState = MIC_SILENT;
     healthOutages = healthOutages + 1;
-    if (quiet) return;
     outage = true;
     outageAt = millis() - 2000;                 // hüküm 2 sn sessizlikten sonra verilir
     Log.printf("[mik] UYARI: %s.\n", micText);
@@ -737,7 +697,6 @@ static void liveApply(int mask) {
   if (wasOk && !strcmp(micText, want)) return;
   strlcpy(micText, want, sizeof(micText));
   micState = MIC_OK;
-  if (quiet) return;
   if (!wasOk && outage) {
     uint32_t dur = millis() - outageAt - 1000;  // geri gelme hükmü 1 sn sonra verilir
     outage = false;
@@ -790,7 +749,7 @@ static void liveWindow(LiveMon &m) {
     m.sinceProbe = 0;
     m.pendCls[0] = m.pendCls[1] = m.lastCls[0] = m.lastCls[1] = 0;
 #if MIC_PROBE_SILENCE
-  } else if (!micAutoOff && ++m.sinceProbe >= 3) {
+  } else if (++m.sinceProbe >= 3) {
     m.probe = true;
     gpio_set_pull_mode((gpio_num_t)micPinSd, GPIO_PULLUP_ONLY);
 #endif
@@ -827,7 +786,7 @@ static seskayit::Halka recRing;                 // teşhis kaydı (2.9.6); kapal
 static int16_t *lbBuf = nullptr;                // LB_N x aecC (PSRAM)
 static int lbHead = 0, lbClosed = 0, lbEmit = 0;
 static bool lbWasOpen = true;
-static volatile uint32_t esDucks = 0, esDuckWaste = 0, esLookback = 0;
+static volatile uint32_t esLookback = 0;
 static bool aecFirst = true;
 // durum satırı için (her okumada sıfırlanır)
 static volatile uint32_t esChunks = 0, esFar = 0, esOpenFar = 0, esMiss = 0, esProcUs = 0, esProcMax = 0;
@@ -922,16 +881,14 @@ static void echoApply(bool on) {
   if (!lbBuf && ECHO_LOOKBACK_MS > 0 && aecC <= 512) lbBuf = (int16_t *)psAlloc((size_t)LB_N * 512 * 2);
   lbHead = lbClosed = lbEmit = 0;
   lbWasOpen = true;
-  duckUntil = 0;
   netSay.sifirla();
   netSay.devamDb = ECHO_FAST_DEVAM_DB;
   netSpeechMs = 0;
   aecPos = 0;
+  if ((float)echoResid[nlp & 3] != gate.baseDb) gate.yenidenOgren();   // yeni 'a' ölçümü ya da NLP ayarı: -26 dB'den, hızlı öğrenerek (2.9.41)
   gate.set(echoResid[nlp & 3], ECHO_GATE_MARGIN_DB, (ECHO_GATE_HANG_MS * 16 + aecC - 1) / aecC);
-  gate.duckFrac = powf(10.0f, -ECHO_DUCK_NEAR_DB / 20.0f);
-  gate.nearNeed = ECHO_DUCK_NEAR_N;
-  gate.netDb = ECHO_DUCK_NET_DB;
-  gate.netNeed = ECHO_DUCK_NET_N;
+  gate.netDb = ECHO_NET_DB;
+  gate.netNeed = ECHO_NET_N;
   // 'a' ölçümü durağan hışırtıyla -42 dB verir ama konuşmada artık yankı -20 dB civarındadır (2.8.4 kaydı).
   // İlk oturumun ilk cümlesinde kapının kendi sesiyle açılmaması için canlı tahmin -26 dB tabanından başlar.
   if (gate.liveN == 0 && gate.liveDb < -26.0f) gate.liveDb = -26.0f;
@@ -965,6 +922,7 @@ static void echoChunk() {
   bool far = refRms > gate.farMin;
   double inAll, outAll;
   double inLo = bantIn.enerji(aecIn, aecC, inAll), outLo = bantOut.enerji(aecOut, aecC, outAll);
+  if (kapiOgren) { kapiOgren = false; gate.yenidenOgren(); }
   bool open = gate.decide(refRms, outRms);
   esChunks = esChunks + 1;
   esProcUs = esProcUs + us;
@@ -982,24 +940,13 @@ static void echoChunk() {
     if (open) esOpenFar = esOpenFar + 1;
     else { esResidSum = esResidSum + echomath::dbOf(outRms) - echomath::dbOf(refRms); esResidN = esResidN + 1; }
   }
-  // Kısma (2.9.16): net söz görülünce (EchoGate::net). Kapı hiç açılmadan biten kısma "boşa" sayılır.
+  // Net söz (EchoGate::net): başladığı an ve birikmiş süresi, hızlı kesme için
   {
-    static bool duckEp = false, duckEpOpen = false;
-    bool duckActive = (int32_t)(duckUntil - millis()) > 0;
-    if (duckEp && !duckActive) {
-      if (!duckEpOpen) esDuckWaste = esDuckWaste + 1;
-      duckEp = false;
-    }
     static bool netWas = false;
     if (gate.net && !netWas) netBasAt = millis() | 1;
     netWas = gate.net;
     uint32_t chunkMs = (uint32_t)aecC * 1000u / 16000u;
     netSpeechMs = netSay.adim(gate.refEnv > gate.farMin, gate.net, gate.netRun, outRms, gate.esik, chunkMs);
-    if (ECHO_DUCK_DB > 0 && gate.net) {
-      if (!duckActive) { esDucks = esDucks + 1; duckOlay = duckOlay + 1; duckEp = true; duckEpOpen = false; }
-      duckUntil = millis() + ECHO_DUCK_HOLD_MS;
-    }
-    if (duckEp && open && gate.refEnv > gate.farMin) duckEpOpen = true;
   }
   // geriye dönük: bu parçanın ham hali saklanır; kapalı-açık geçişinde önceki kapalı parçalar gönderilecek
   if (lbBuf && LB_N > 0 && aecC <= 512) {
@@ -1050,6 +997,12 @@ size_t echoRecRead(int track, uint32_t from, int16_t *out, size_t n) {
 void echoRecResume() { if (recRing.hazir()) recRing.donuk = false; }
 bool echoRecFrozen() { return recRing.hazir() && recRing.donuk; }
 
+// Dolan çerçeveyi kuyruğa koyar; izin verilen derinlik aşılmışsa en eskiler atılır
+static void micKuyruga(const int16_t *cerceve, uint8_t *atik) {
+  while ((int)uxQueueMessagesWaiting(micQ) >= micQSinir && xQueueReceive(micQ, atik, 0) == pdTRUE) micDrops = micDrops + 1;
+  if (xQueueSend(micQ, cerceve, 0) != pdTRUE) micDrops = micDrops + 1;
+}
+
 static void micTask(void *) {
   int32_t *const raw = micRaw;                  // 20 ms stereo (PSRAM)
   static LiveMon live;
@@ -1078,16 +1031,6 @@ static void micTask(void *) {
       liveReset(live);
       hizaSifirla();
     }
-    if (micCfgReq) {                            // hız + sürüş gücü, saat yeniden başlatılarak
-      micCfgReq = false;
-      int hz = micCfgHz;
-      micDrive = micCfgDrive;
-      micRestartClock(200);
-      if (hz != micRate) micSetClock(hz);
-      outage = false;
-      liveReset(live);
-      hizaSifirla();
-    }
     if (curRate != micRate) {                   // hız değişti: süzgeçleri yeni hıza göre kur
       curRate = micRate;
       hpL.design(MIC_HPF_HZ, curRate);
@@ -1102,7 +1045,6 @@ static void micTask(void *) {
     if (i2s_channel_read(rxChan, raw, MIC_RAW_N * sizeof(int32_t), &got, pdMS_TO_TICKS(200)) != ESP_OK || got == 0) continue;
     int64_t readUs = esp_timer_get_time();
     size_t frames = got / 8;
-    uint16_t peak = 0;
     bool half = curRate == MIC_RATE / 2;
     bool pass = half || curRate == MIC_RATE;    // ses yolu yalnızca 16 kHz ve 8 kHz'de geçerli
     if (pass && refRing) {
@@ -1115,7 +1057,7 @@ static void micTask(void *) {
         offHist[offPos] = off;
         offPos = (offPos + 1) % 15;
         if (offN < 15) offN++;
-        int32_t s[15];
+        int32_t s[15] = {};
         for (int k = 0; k < offN; k++) s[k] = offHist[k];
         for (int a = 1; a < offN; a++) { int32_t x = s[a]; int b = a - 1; while (b >= 0 && s[b] > x) { s[b + 1] = s[b]; b--; } s[b + 1] = x; }
         int32_t eski = refHiza.deger;
@@ -1162,8 +1104,6 @@ static void micTask(void *) {
       for (int q = 0; q < outn; q++) {
         float m = outv[q];
         int16_t v = m > 32767.0f ? 32767 : (m < -32768.0f ? -32768 : (int16_t)lroundf(m));
-        uint16_t a = (uint16_t)(v < 0 ? -(int32_t)v : v);
-        if (a > peak) peak = a;
         uint32_t idx = micTotal;
         micTotal = idx + 1;
         int16_t va = sat16(m * ECHO_IN_GAIN);   // yankı silmenin girişi: kırpılmasın diye kısılmış
@@ -1192,11 +1132,7 @@ static void micTask(void *) {
               frame[pos++] = sat16(eski[k] * up);
               if (pos == MIC_FRAME_SAMPLES) {
                 pos = 0;
-                if (xQueueSend(micQ, frame, 0) != pdTRUE) {
-                  micDrops = micDrops + 1;
-                  xQueueReceive(micQ, dropBuf, 0);
-                  xQueueSend(micQ, frame, 0);
-                }
+                micKuyruga(frame, dropBuf);
               }
             }
           }
@@ -1205,16 +1141,11 @@ static void micTask(void *) {
           frame[pos++] = src[k];
           if (pos == MIC_FRAME_SAMPLES) {
             pos = 0;
-            if (xQueueSend(micQ, frame, 0) != pdTRUE) {
-              micDrops = micDrops + 1;
-              xQueueReceive(micQ, dropBuf, 0);      // kuyruk dolu: en eskiyi at
-              xQueueSend(micQ, frame, 0);
-            }
+            micKuyruga(frame, dropBuf);
           }
         }
       }
     }
-    lvlMic = peak;
     if (!pass) { pos = 0; continue; }
     if (cnt >= (uint32_t)curRate) {             // saniyede bir kanal ortalamaları
       uint64_t aL = sumL / cnt, aR = sumR / cnt;
@@ -1227,6 +1158,8 @@ static void micTask(void *) {
   }
   vTaskDelete(nullptr);
 }
+
+void micDerinKuyruk(bool derin) { micQSinir = derin || micQKap < MIC_Q_OTURUM ? micQKap : MIC_Q_OTURUM; }
 
 bool micReadFrame(uint8_t *out) {
   if (!micQ) return false;
@@ -1277,16 +1210,15 @@ size_t echoStatusText(char *b, size_t cap) {
     if (refHiza.atlama && n > 0 && (size_t)n < cap)
       n += snprintf(b + n, cap - n, " (açılıştan beri %u kez yeniden hizalandı)", (unsigned)refHiza.atlama);
   }
-  uint32_t dk = esDucks, dw = esDuckWaste, lb = esLookback;
-  esDucks = 0; esDuckWaste = 0; esLookback = 0;
-  if ((dk || dw || lb) && n > 0 && (size_t)n < cap)
-    n += snprintf(b + n, cap - n, ", kısma %u (boşa %u), geriye dönük %u", (unsigned)dk, (unsigned)dw, (unsigned)lb);
+  uint32_t lb = esLookback;
+  esLookback = 0;
+  if (lb && n > 0 && (size_t)n < cap) n += snprintf(b + n, cap - n, ", geriye dönük %u", (unsigned)lb);
   if (miss && n > 0 && (size_t)n < cap) n += snprintf(b + n, cap - n, ", referanssız %u", (unsigned)miss);
   return n > 0 ? (size_t)n : 0;
 }
 
 static const char *aecName(int mode, int nlp) {
-  static char b[48];
+  static char b[64];
   snprintf(b, sizeof(b), "%s + NLP %s", mode == 5 ? "FD düşük maliyet" : mode == 6 ? "FD yüksek başarım" : "diğer",
            echoNlpName(nlp));
   return b;
@@ -1295,125 +1227,145 @@ static const char *aecName(int mode, int nlp) {
 // 'a': yankı ölçümü. Oturum kapalıyken çağrılır (ana döngüden; ~6 sn sürer). 0,5 sn sessizlik (ortam),
 // ardından 3 sn hışırtı çalınır; mikrofon ve referans birlikte kaydedilir. Gecikme çapraz ilintiyle
 // bulunur, sonra kayıt yankı silmeden kartın üstünde (çevrimdışı) geçirilip ne kadar bastırdığı ölçülür.
-static bool echoMeasureImpl(EchoCal &r) {
-  memset(&r, 0, sizeof(r));
-  r.delay = -1;
-  if (!running || !refRing || aecOn) { snprintf(r.err, sizeof(r.err), "ses yolu hazır değil"); return false; }
-  const int AMB = 8000, NOISE = 48000, TOTAL = AMB + NOISE, DMAX = ECHO_DELAY_MAX;
-  int16_t *cap = (int16_t *)psAlloc(TOTAL * 2);
-  int16_t *ref = (int16_t *)psAlloc((TOTAL + DMAX) * 2);
-  int16_t *noise = (int16_t *)psAlloc(2400 * 2);
-  if (!cap || !ref || !noise) {
-    free(cap); free(ref); free(noise);
-    snprintf(r.err, sizeof(r.err), "bellek yok");
-    return false;
-  }
-  // Her adım kayda yazılır: kart çökerse yeniden açılışta [önceki] satırlarında nerede kaldığı görünür.
-  // 1) sessizlikte kayıt başlar; 0,5 sn sonra hışırtı (3,2 sn, beyaz gürültü ~ -27 dBFS)
-  Log.println("[yankı] 1/5 kayıt başlıyor");
+static const int OLC_AMB = 8000, OLC_SES = 48000, OLC_TOPLAM = OLC_AMB + OLC_SES;   // 16 kHz: 0,5 sn sessizlik + 3 sn ses
+// Sessizlikte kayda başlar, 0,5 sn sonra 'uret'in 24 kHz sesini 3,2 sn çalar. cap: mikrofon (OLC_TOPLAM), ref: hoparlöre giden
+// sesin aynı aralığı (mikrofon örneği k, gecikme d: ref[k + ECHO_DELAY_MAX - d]). Dönüş: hata metni ya da nullptr.
+template <class F> static const char *yankiKaydi(int16_t *cap, int16_t *ref, F uret) {
+  int16_t *blok = (int16_t *)psAlloc(2400 * 2);
+  if (!blok) return "bellek yok";
   spkFlush();
   vTaskDelay(pdMS_TO_TICKS(300));
   capPos = 0;
-  capWant = TOTAL;
+  capWant = OLC_TOPLAM;
   capBuf = cap;
   uint32_t t0 = millis();
-  while (capPos < AMB && millis() - t0 < 2000) vTaskDelay(pdMS_TO_TICKS(5));
-  uint32_t seed = 0x1234567u;
+  while (capPos < OLC_AMB && millis() - t0 < 2000) vTaskDelay(pdMS_TO_TICKS(5));
   for (int blk = 0; blk < 32; blk++) {
-    for (int i = 0; i < 2400; i++) {
-      seed = seed * 1664525u + 1013904223u;
-      noise[i] = (int16_t)((int32_t)(seed >> 16) % 3000 - 1500) * 2;
-    }
-    spkWrite((const uint8_t *)noise, 2400 * 2);
+    for (int i = 0; i < 2400; i++) blok[i] = uret();
+    spkWrite((const uint8_t *)blok, 2400 * 2);
   }
   spkMarkEnd();
   while (capPos < capWant && millis() - t0 < 8000) vTaskDelay(pdMS_TO_TICKS(10));
   bool full = capPos >= capWant;
   capBuf = nullptr;
-  uint32_t cs = capStart;
-  int32_t co = capOff;
-  // 2) referansın aynı aralığını halkadan al (mikrofon örneği k, gecikme d: ref[k + DMAX - d])
-  uint32_t rbase = cs + (uint32_t)co - (uint32_t)DMAX;
-  uint32_t tot = refTotal;
-  bool refOk = full && refOffOk && (int32_t)(tot - (rbase + TOTAL + DMAX)) >= 0 && (int32_t)(tot - rbase) < (int32_t)REF_N;
-  if (refOk)
-    for (int j = 0; j < TOTAL + DMAX; j++) ref[j] = refRing[(rbase + (uint32_t)j) & (REF_N - 1)];
-  free(noise);
-  if (!refOk) {
-    snprintf(r.err, sizeof(r.err), full ? "referans hizalanamadı" : "mikrofon kaydı tamamlanmadı");
-    free(cap); free(ref);
-    return false;
+  free(blok);
+  uint32_t rbase = capStart + (uint32_t)capOff - (uint32_t)ECHO_DELAY_MAX, tot = refTotal;
+  const uint32_t rn = OLC_TOPLAM + ECHO_DELAY_MAX;
+  if (!full) return "mikrofon kaydı tamamlanmadı";
+  if (!refOffOk || (int32_t)(tot - (rbase + rn)) < 0 || (int32_t)(tot - rbase) >= (int32_t)REF_N) return "referans hizalanamadı";
+  for (uint32_t j = 0; j < rn; j++) ref[j] = refRing[(rbase + j) & (REF_N - 1)];
+  return nullptr;
+}
+// Kaydı yankı silmeden geçirir. from: başlangıç örneği, olc: seviyelerin toplanmaya başladığı örnek. false: kurulamadı.
+struct YankiGecis { double mic2, out2, ref2, micLo, outLo; long n; uint32_t us, usMax, parca; int C, ramKb; };
+static bool yankiGecir(const int16_t *cap, const int16_t *ref, int delay, int mode, int nlp, int from, int olc, YankiGecis &g) {
+  memset(&g, 0, sizeof(g));
+  size_t inBefore = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+  aec_handle_t *h = aecMake(mode, nlp == 3 ? 0 : nlp, g.C);
+  int16_t *bi = h ? (int16_t *)alignedAlloc(g.C * 2) : nullptr;
+  int16_t *br = h ? (int16_t *)alignedAlloc(g.C * 2) : nullptr;
+  int16_t *bo = h ? (int16_t *)alignedAlloc(g.C * 2) : nullptr;
+  g.ramKb = h ? (int)(((long)inBefore - (long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL)) / 1024) : 0;
+  bool ok = h && bi && br && bo;
+  echomath::AltBant bantMic, bantOut;
+  for (int s = from; ok && s + g.C <= OLC_TOPLAM; s += g.C) {
+    memcpy(bi, cap + s, g.C * 2);
+    memcpy(br, ref + s + ECHO_DELAY_MAX - (delay - ECHO_ADVANCE), g.C * 2);
+    int64_t a = esp_timer_get_time();
+    if (nlp == 3) aec_linear_process(h, bi, br, bo);
+    else aec_process(h, bi, br, bo);
+    uint32_t us = (uint32_t)(esp_timer_get_time() - a);
+    g.us += us;
+    if (us > g.usMax) g.usMax = us;
+    g.parca++;
+    double m, o, ml = bantMic.enerji(bi, g.C, m), ol = bantOut.enerji(bo, g.C, o);
+    if (s >= olc) {
+      g.mic2 += m; g.out2 += o; g.micLo += ml; g.outLo += ol;
+      for (int i = 0; i < g.C; i++) g.ref2 += (double)br[i] * br[i];
+      g.n += g.C;
+    }
+    if ((g.parca & 7) == 7) vTaskDelay(1);
   }
+  if (bi) heap_caps_free(bi);
+  if (br) heap_caps_free(br);
+  if (bo) heap_caps_free(bo);
+  if (h) aec_destroy(h);
+  return ok && g.n > 0;
+}
+static float enerjiDb(double e, long n) { return echomath::dbOf((float)sqrt((e > 0 ? e : 0) / n)); }
+
+static bool echoMeasureImpl(EchoCal &r, bool kademeli) {
+  memset(&r, 0, sizeof(r));
+  r.delay = -1;
+  if (!running || !refRing || aecOn) { snprintf(r.err, sizeof(r.err), "ses yolu hazır değil"); return false; }
+  struct Tampon {                                 // her çıkışta bırakılır
+    int16_t *cap = (int16_t *)psAlloc(OLC_TOPLAM * 2), *ref = (int16_t *)psAlloc((OLC_TOPLAM + ECHO_DELAY_MAX) * 2);
+    ~Tampon() { free(cap); free(ref); }
+  } t;
+  if (!t.cap || !t.ref) { snprintf(r.err, sizeof(r.err), "bellek yok"); return false; }
+  // Her adım kayda yazılır: kart çökerse yeniden açılışta [önceki] satırlarında nerede kaldığı görünür.
+  // 1) hışırtı (beyaz gürültü ~ -27 dBFS)
+  Log.println("[yankı] 1/5 kayıt başlıyor");
+  uint32_t seed = 0x1234567u;
+  const char *hata = yankiKaydi(t.cap, t.ref, [&]() {
+    seed = seed * 1664525u + 1013904223u;
+    return (int16_t)(((int32_t)(seed >> 16) % 3000 - 1500) * 2);
+  });
+  if (hata) { snprintf(r.err, sizeof(r.err), "%s", hata); return false; }
   Log.println("[yankı] 2/5 kayıt tamam, gecikme aranıyor");
-  r.ambientDb = echomath::dbOf(echomath::rmsOf(cap + 800, AMB - 1600)) + ECHO_HEAD_DB;
-  r.echoDb = echomath::dbOf(echomath::rmsOf(cap + AMB + 8000, NOISE - 8000)) + ECHO_HEAD_DB;
-  // 3) gecikme: hışırtının ortasından 1 sn'lik pencere
-  const int W = 16384, s0 = AMB + 12000;
-  echomath::LagResult lr = echomath::findLag(cap + s0, ref + s0, W, DMAX, [] { vTaskDelay(1); });
+  r.ambientDb = echomath::dbOf(echomath::rmsOf(t.cap + 800, OLC_AMB - 1600)) + ECHO_HEAD_DB;
+  r.echoDb = echomath::dbOf(echomath::rmsOf(t.cap + OLC_AMB + 8000, OLC_SES - 8000)) + ECHO_HEAD_DB;
+  // 2) gecikme: hışırtının ortasından 1 sn'lik pencere
+  const int s0 = OLC_AMB + 12000;
+  echomath::LagResult lr = echomath::findLag(t.cap + s0, t.ref + s0, 16384, ECHO_DELAY_MAX, [] { vTaskDelay(1); });
   r.delay = lr.lag;
   r.quality = lr.quality;
-  if (lr.lag < 0 || lr.quality < 8.0f || lr.lag < ECHO_ADVANCE + 16 || lr.lag > DMAX - 16) {
+  if (lr.lag < 0 || lr.quality < 8.0f || lr.lag < ECHO_ADVANCE + 16 || lr.lag > ECHO_DELAY_MAX - 16) {
     snprintf(r.err, sizeof(r.err), "yankı bulunamadı (güven %.1f): ses çok kısık ya da hoparlör kapalı olabilir", lr.quality);
-    free(cap); free(ref);
     return false;
   }
-  // 4) kayıt yankı silmeden geçirilir: üç NLP ayarı (güçlü, normal, kapalı = yalnızca doğrusal)
+  // 3) kayıt yankı silmeden geçirilir: üç NLP ayarı (güçlü, normal, kapalı = yalnızca doğrusal)
   const int nlps[3] = {1, 0, 3};
-  for (int t = 0; t < 3; t++) {
-    EchoCal::Run &run = r.run[t];
+  for (int i = 0; i < 3; i++) {
+    EchoCal::Run &run = r.run[i];
     run.mode = ECHO_AEC_MODE;
-    run.nlp = nlps[t];
-    Log.printf("[yankı] %d/5 gecikme %.1f ms; yankı silme deneniyor (%s, iç RAM boş %u KB, en büyük blok %u KB)\n", 3 + t,
+    run.nlp = nlps[i];
+    Log.printf("[yankı] %d/5 gecikme %.1f ms; yankı silme deneniyor (%s, iç RAM boş %u KB, en büyük blok %u KB)\n", 3 + i,
                r.delay / 16.0f, aecName(run.mode, run.nlp), (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
                (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
-    size_t inBefore = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    int C = 0;
-    aec_handle_t *h = aecMake(run.mode, run.nlp == 3 ? 0 : run.nlp, C);
-    int16_t *bi = h ? (int16_t *)alignedAlloc(C * 2) : nullptr;
-    int16_t *br = h ? (int16_t *)alignedAlloc(C * 2) : nullptr;
-    int16_t *bo = h ? (int16_t *)alignedAlloc(C * 2) : nullptr;
-    run.ramKb = h ? (int)(((long)inBefore - (long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL)) / 1024) : 0;
-    Log.printf("[yankı]     %s (parça %d örnek), kayıt işleniyor\n", h ? "kuruldu" : "KURULAMADI", C);
-    if (h && bi && br && bo) {
-      double mic2 = 0, out2 = 0, ref2 = 0;
-      long nm = 0;
-      uint32_t usSum = 0, usMax = 0, nch = 0;
-      int from = AMB + 2000, measFrom = AMB + NOISE / 2;
-      for (int s = from; s + C <= TOTAL; s += C) {
-        memcpy(bi, cap + s, C * 2);
-        memcpy(br, ref + s + DMAX - (r.delay - ECHO_ADVANCE), C * 2);
-        int64_t a = esp_timer_get_time();
-        if (run.nlp == 3) aec_linear_process(h, bi, br, bo);
-        else aec_process(h, bi, br, bo);
-        uint32_t us = (uint32_t)(esp_timer_get_time() - a);
-        usSum += us;
-        if (us > usMax) usMax = us;
-        nch++;
-        if (s >= measFrom) {
-          for (int i = 0; i < C; i++) { mic2 += (double)bi[i] * bi[i]; out2 += (double)bo[i] * bo[i]; ref2 += (double)br[i] * br[i]; }
-          nm += C;
-        }
-        if ((nch & 7) == 7) vTaskDelay(1);
-      }
-      if (nm) {
-        float micDb = echomath::dbOf((float)sqrt(mic2 / nm)), outDb = echomath::dbOf((float)sqrt(out2 / nm));
-        float refDb = echomath::dbOf((float)sqrt(ref2 / nm));
-        run.ok = true;
-        run.outDb = outDb + ECHO_HEAD_DB;
-        run.erleDb = micDb - outDb;
-        run.residRefDb = outDb - refDb;
-        run.cpuMs = nch ? usSum / 1000.0f / nch : 0;
-        run.cpuMaxMs = usMax / 1000.0f;
-        run.chunkMs = C / 16.0f;
-      }
-    }
-    if (bi) heap_caps_free(bi);
-    if (br) heap_caps_free(br);
-    if (bo) heap_caps_free(bo);
-    if (h) aec_destroy(h);
+    YankiGecis g;
+    run.ok = yankiGecir(t.cap, t.ref, r.delay, run.mode, run.nlp, OLC_AMB + 2000, OLC_AMB + OLC_SES / 2, g);
+    run.ramKb = g.ramKb;
+    if (!run.ok) { Log.println("[yankı]     KURULAMADI"); continue; }
+    float outDb = enerjiDb(g.out2, g.n);
+    run.outDb = outDb + ECHO_HEAD_DB;
+    run.erleDb = enerjiDb(g.mic2, g.n) - outDb;
+    run.residRefDb = outDb - enerjiDb(g.ref2, g.n);
+    run.cpuMs = g.us / 1000.0f / g.parca;
+    run.cpuMaxMs = g.usMax / 1000.0f;
+    run.chunkMs = g.C / 16.0f;
   }
-  free(cap);
-  free(ref);
+  // 4) konuşmaya benzer ses dört ses ayarında: bozulmanın başladığı yer (2.9.41). Yalnızca doğrusal silme: NLP bozulmayı örter.
+  if (kademeli) {
+    static const int SES[4] = {60, 80, 90, 100};
+    int eskiSes = volumePct;
+    for (int i = 0; i < 4; i++) {
+      echomath::SesKademe &k = r.kademe[i];
+      k.ses = SES[i];
+      spkSetVolume(k.ses);
+      echomath::DenemeSesi ds;
+      hata = yankiKaydi(t.cap, t.ref, [&]() { return ds.sonraki(); });
+      YankiGecis g;
+      k.ok = !hata && yankiGecir(t.cap, t.ref, r.delay, ECHO_AEC_MODE, 3, OLC_AMB + 2000, OLC_AMB + OLC_SES / 2, g);
+      if (!k.ok) { Log.printf("[yankı] ses %%%d ölçülemedi: %s\n", k.ses, hata ? hata : "yankı silme kurulamadı"); break; }
+      k.yankiDb = enerjiDb(g.mic2, g.n) + ECHO_HEAD_DB;
+      k.hep = enerjiDb(g.mic2, g.n) - enerjiDb(g.out2, g.n);
+      k.ust = enerjiDb(g.mic2 - g.micLo, g.n) - enerjiDb(g.out2 - g.outLo, g.n);
+      Log.printf("[yankı] ses %%%d: yankı %.0f dBFS, doğrusal bastırma %.0f dB (1 kHz üstü %.0f dB)\n", k.ses, k.yankiDb, k.hep, k.ust);
+    }
+    spkSetVolume(eskiSes);
+    if (r.kademe[3].ok) r.temizSes = echomath::temizSes(r.kademe, 4);
+  }
   r.ok = r.run[0].ok && r.run[1].ok && r.run[2].ok;
   if (!r.ok) snprintf(r.err, sizeof(r.err), "yankı silme kurulamadı");
   return r.ok;
@@ -1422,14 +1374,16 @@ static bool echoMeasureImpl(EchoCal &r) {
 // Ölçüm kendi görevinde koşar: ESP-SR'nin yankı silmesi Arduino döngüsünün 8 KB'lık yığınına sığmayabilir.
 static EchoCal *measOut = nullptr;
 static volatile bool measDone = false, measOk = false;
+static bool measKademeli = false;
 static void echoMeasureTask(void *) {
-  measOk = echoMeasureImpl(*measOut);
+  measOk = echoMeasureImpl(*measOut, measKademeli);
   measDone = true;
   vTaskDelete(nullptr);
 }
-bool echoMeasure(EchoCal &r) {
+bool echoMeasure(EchoCal &r, bool kademeli) {
   memset(&r, 0, sizeof(r));
   measOut = &r;
+  measKademeli = kademeli;
   measDone = false;
   measOk = false;
   if (xTaskCreatePinnedToCore(echoMeasureTask, "nova_echo", 16384, nullptr, 2, nullptr, 1) != pdPASS) {
@@ -1437,7 +1391,7 @@ bool echoMeasure(EchoCal &r) {
     return false;
   }
   uint32_t t0 = millis();
-  while (!measDone && millis() - t0 < 60000) vTaskDelay(pdMS_TO_TICKS(20));
+  while (!measDone && millis() - t0 < 120000) vTaskDelay(pdMS_TO_TICKS(20));
   if (!measDone) { snprintf(r.err, sizeof(r.err), "ölçüm bitmedi"); return false; }
   return measOk;
 }
@@ -1470,7 +1424,9 @@ bool audioBegin() {
     Log.printf("[ses] çalma tamponu %u ms (%s)\n", (unsigned)(ringCap / 2 * 1000 / SPK_RATE), ps ? "PSRAM" : "heap");
   }
   engine.init(ringMem, ringCap, SPK_BLOCK, (size_t)SPK_RATE * 2 * SPK_PREBUF_MS / 1000);
+  engine.setYeniden((size_t)SPK_RATE * 2 * SPK_YENIDEN_MS / 1000);
   loud.setup((float)SPK_RATE, SPK_HPF_HZ, SPK_BOOST_DB, powf(10.0f, SPK_CEILING_DB / 20.0f), 3.0f, SPK_LIMIT_REL_MS);
+  loud.setOutMax(powf(10.0f, SPK_OUT_MAX_DB / 20.0f));
   spkSetVolume(volumePct);
   Log.printf("[ses] ses ayarı %%%d, gürlük artırma +%.0f dB (sınırlayıcı tavanı %.0f dB)\n", (int)volumePct, (double)SPK_BOOST_DB,
              (double)SPK_CEILING_DB);
@@ -1526,8 +1482,14 @@ bool audioBegin() {
   psLazy(micFrame, MIC_FRAME_SAMPLES);
   psLazy(micDrop, MIC_FRAME_BYTES);
   if (!playMono || !playStereo || !micRaw || !micFrame || !micDrop) return false;
-  if (!micQ) micQ = xQueueCreateWithCaps(6, MIC_FRAME_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  if (!micQ) micQ = xQueueCreate(6, MIC_FRAME_BYTES);
+  if (!micQ && ON_KAYIT_MS > 0) {               // 2.9.37: ön kayıt için uzun kuyruk (8 sn = 250 KB)
+    const int n = ON_KAYIT_MS / (MIC_FRAME_SAMPLES * 1000 / MIC_RATE);
+    micQ = xQueueCreateWithCaps(n > MIC_Q_N ? n : MIC_Q_N, MIC_FRAME_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (micQ && n > MIC_Q_N) micQKap = n;
+    micDerinKuyruk(false);
+  }
+  if (!micQ) micQ = xQueueCreateWithCaps(MIC_Q_N, MIC_FRAME_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!micQ) micQ = xQueueCreate(MIC_Q_N, MIC_FRAME_BYTES);
   if (!micQ) return false;
   running = true;
   xTaskCreatePinnedToCore(playTask, "nova_play", 8192, nullptr, 6, &playH, 1);   // seviye satırı ondalıklı yazdırıyor: yığın geniş

@@ -14,6 +14,9 @@ bool micReadFrame(uint8_t *out) {
   micFrames++;
   return true;
 }
+int micDerinAc = 0, micDerinKapa = 0;            // 2.9.37: ön kayıt kuyruğu
+bool micDerin = false;
+void micDerinKuyruk(bool d) { if (d) micDerinAc++; else micDerinKapa++; micDerin = d; }
 size_t spkBytes = 0;
 size_t spkWrite(const uint8_t *, size_t len) { spkBytes += len; return len; }
 int spkFlushes = 0;
@@ -21,6 +24,9 @@ int spkSoftFlushes = 0;
 int spkLastFadeMs = 0;
 void spkFlush() { spkFlushes++; }
 void spkSoftFlush(int fadeMs) { spkSoftFlushes++; spkLastFadeMs = fadeMs; spkFlush(); }
+int spkHolds = 0, spkResumes = 0;
+void spkHold(int) { spkHolds++; }
+void spkResume() { spkResumes++; }
 void spkMarkEnd() {}
 uint32_t fakeBufferedMs = 0;                    // hoparlörde bekleyen ses (2.9.15 testi)
 uint32_t spkBufferedMs() { return fakeBufferedMs; }
@@ -42,11 +48,12 @@ int fakePrebuf = 0;
 uint32_t spkUnderrunCount() { return fakeUnderruns; }
 void spkSetPrebufMs(int ms) { fakePrebuf = ms; }
 void spkSetBoostDb(float) {}
-uint16_t micLevel() { return 0; }
 uint16_t spkLevel() { return 0; }
 uint32_t spkOverflowCount() { return 0; }
 uint32_t fakeMicDrops = 0;
 uint32_t micDropCount() { return fakeMicDrops; }
 void uiSetState(UiState) {}
-void uiText(const char *, const char *, bool) {}
+#include <string>
+std::string ekranNova;                           // Nova'nın ekrana giden sözü (2.9.40 testi)
+void uiText(const char *k, const char *t, bool) { if (!strcmp(k, "nova")) ekranNova += t; }
 void uiClearText() {}

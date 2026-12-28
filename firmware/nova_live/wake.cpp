@@ -1,4 +1,5 @@
 #include "wake.h"
+#include "config.h"
 #include <Arduino.h>
 #include "netlog.h"
 #include <string.h>
@@ -192,11 +193,13 @@ bool wakeBegin() {
     Log.printf("[uyan] özel model: \"Hey Nova\" (microWakeWord), %u KB, eşikler normal %.2f / hassas %.2f / çok hassas %.2f\n",
                heynova_mww_boy / 1024, heynova::ESIK_NORMAL / 255.0f, heynova::ESIK_HASSAS / 255.0f, heynova::ESIK_COK / 255.0f);
 #endif
+#if NOVA_YEDEK_UYANMA
   models = srmodel_load(heynova_model);
+#endif
   modelName = models ? esp_srmodel_filter(models, ESP_WN_PREFIX, NULL) : nullptr;
   if (modelName) wn = esp_wn_handle_from_name(modelName);
   if (!wn) {
-    Log.println("[uyan] HATA: Espressif uyandırma modeli okunamadı");
+    Log.println(NOVA_YEDEK_UYANMA ? "[uyan] HATA: Espressif uyandırma modeli okunamadı" : "[uyan] ölçüm sürümü: yedek Espressif modeli yok");
   } else {
     char *words = esp_srmodel_get_wake_words(models, modelName);
     Log.printf("[uyan] Espressif modeli: %s (%s), %u KB\n", modelName, words ? words : "?", (unsigned)(heynova_model_len / 1024));

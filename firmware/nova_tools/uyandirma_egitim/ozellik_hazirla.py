@@ -14,9 +14,23 @@ from microwakeword.audio.augmentation import Augmentation
 from microwakeword.audio.clips import Clips
 from microwakeword.audio.spectrograms import SpectrogramGeneration
 
-K = Path(os.environ.get('NOVA_UYANMA', Path.home() / 'nova_uyanma')); V = K / 'veri'; O = K / 'ozellik'
+K = Path(os.environ.get('NOVA_UYANMA', Path.home() / 'nova_uyanma')); V = K / 'veri'; O = K / os.environ.get('NOVA_OZELLIK', 'ozellik')
 RIR = [str(V / 'rir')]
 ARKA = [str(V / 'arkaplan')] + ([str(V / 'gercek_arka')] if (V / 'gercek_arka').exists() else [])
+
+
+# Ön işleyici (gürültü kestirimi sıfırdan başlar) ilk ~1 sn'de büyük değerler üretir. Bu açılış izi eğitim penceresine
+# girerse model sözü değil izi öğrenir: 22 Aralık modeli kesimlerde %95, kesintisiz akışta %0-10 tanıyordu.
+# Bu yüzden kesimler ISIN_S kadar uzun üretilir ve baştaki kısım atılır (kartta ön işleyici hep ısınmıştır).
+ISIN_S = 1.7
+
+
+def isinmis(gen, kare=None):
+    """Baştaki ISIN_S'i atar; kare verilirse yalnız son 'kare' özelliği bırakır."""
+    at = int(ISIN_S * 100)
+    for s in gen:
+        if s.shape[0] <= at + 50: continue
+        yield s[-min(kare, s.shape[0] - at):] if kare else s[at:]
 
 
 def kaydet(gen, hedef):
@@ -31,23 +45,23 @@ def kaydet(gen, hedef):
 def poz(kaynak, ad, tekrar_egitim, bolum=0.1):
     clips = Clips(input_directory=kaynak, file_pattern='*.wav', max_clip_duration_s=None, remove_silence=False,
                   random_split_seed=10, split_count=bolum)
-    aug = Augmentation(augmentation_duration_s=2.3,   # 230 öznitelik: eğitim 204 kullanır (2.0 sn başta sıfır dolgu bırakıyordu)
+    aug = Augmentation(augmentation_duration_s=2.3 + ISIN_S,   # eğitim son 204 özelliği kullanır
                        augmentation_probabilities={"SevenBandParametricEQ": 0.15, "TanhDistortion": 0.1, "PitchShift": 0.1,
-                                                   "BandStopFilter": 0.1, "AddColorNoise": 0.25, "AddBackgroundNoise": 0.75,
+                                                   "BandStopFilter": 0.1, "AddColorNoise": 0.25, "AddBackgroundNoise": 0.9,
                                                    "Gain": 1.0, "RIR": 0.6},
                        impulse_paths=RIR, background_paths=ARKA, background_min_snr_db=-3, background_max_snr_db=15,
                        min_gain_db=-30, max_gain_db=0, min_jitter_s=0.195, max_jitter_s=0.205)
     for bol, sp, tekrar, kay in (('training', 'train', tekrar_egitim, 5), ('validation', 'validation', 1, 5),
                                  ('testing', 'test', 1, 1)):
         g = SpectrogramGeneration(clips=clips, augmenter=aug, slide_frames=kay, step_ms=10)
-        kaydet(g.spectrogram_generator(split=sp, repeat=tekrar), O / ad / bol / 'wakeword_mmap')
+        kaydet(isinmis(g.spectrogram_generator(split=sp, repeat=tekrar), 224), O / ad / bol / 'wakeword_mmap')
 
 
 def neg(kaynaklar, ad, sure, tekrar=1, olas=None, jitter=(0.0, 0.0)):
     for i, kaynak in enumerate(kaynaklar):
         clips = Clips(input_directory=kaynak, file_pattern='*.wav', max_clip_duration_s=None, remove_silence=False,
                       random_split_seed=20, split_count=0.05)
-        aug = Augmentation(augmentation_duration_s=sure,
+        aug = Augmentation(augmentation_duration_s=sure + ISIN_S if sure else None,
                            augmentation_probabilities=olas or {"SevenBandParametricEQ": 0.1, "PitchShift": 0.1,
                                                                "AddColorNoise": 0.2, "AddBackgroundNoise": 0.5,
                                                                "Gain": 1.0, "RIR": 0.5},
@@ -56,7 +70,7 @@ def neg(kaynaklar, ad, sure, tekrar=1, olas=None, jitter=(0.0, 0.0)):
                            min_jitter_s=jitter[0], max_jitter_s=jitter[1])
         for bol, sp, t in (('training', 'train', tekrar), ('validation', 'validation', 1), ('testing', 'test', 1)):
             g = SpectrogramGeneration(clips=clips, augmenter=aug, slide_frames=None, step_ms=10)
-            kaydet(g.spectrogram_generator(split=sp, repeat=t), O / ad / bol / f'{Path(kaynak).name}_mmap')
+            kaydet(isinmis(g.spectrogram_generator(split=sp, repeat=t)), O / ad / bol / f'{Path(kaynak).name}_mmap')
 
 
 def ortam_akisi(hedef_wav, dakika, tohum):

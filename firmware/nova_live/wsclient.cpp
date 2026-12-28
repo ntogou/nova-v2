@@ -150,9 +150,12 @@ bool WsClient::sendControl(uint8_t opcode, const uint8_t *data, size_t len) {
 bool WsClient::ping() {
   uint32_t n = now_ ? now_() : 0;
   if (pingSentAt_) {
-    if ((int32_t)(n - pingSentAt_) < 10000) return true;   // önceki ping hâlâ bekliyor
-    pingsLost++;
+    // Önceki ping bekliyor: TCP'de yanıt kaybolmaz, gecikir. Yenisi gönderilmez, yaşı büyür; eskiden 10 sn sonra yenisi
+    // gönderiliyor, gelen eski yanıt ona sayılıyor ve hat 13 sn gerideyken gecikme ~1 sn görünüyordu.
+    if (!pingGec_ && (int32_t)(n - pingSentAt_) >= 10000) { pingGec_ = true; pingsLost++; }
+    return true;
   }
+  pingGec_ = false;
   pingSentAt_ = n ? n : 1;
   return sendControl(OP_PING, nullptr, 0);
 }

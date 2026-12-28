@@ -5,7 +5,7 @@
 // da test edilebiliyor (tests/test_play_engine.cpp).
 //
 // Tek yazan (ağ döngüsü) ve tek okuyan (çalma görevi) varsayılır:
-//   yazan:  write(), flush(), markEnd()
+//   yazan:  write(), flush(), markEnd(), hold(), resume()
 //   okuyan: renderBlock()
 #pragma once
 #include <stdint.h>
@@ -23,6 +23,7 @@ class PlayEngine {
     fadeStop_ = 0; fadeSamples_ = 0; fadeOutRem_ = 0; fadeOutDen_ = 1; fadeOutTarget_ = 0;
     playing_ = false; active_ = false;
     fadePos_ = 0; rampLeft_ = 0; lastOut_ = 0; lastDataMs_ = 0;
+    hold_ = false; held_ = false; fadeHold_ = false; holdSamples_ = 0;
   }
 
   // ---- yazan taraf ----
@@ -43,7 +44,7 @@ class PlayEngine {
     return len;
   }
   // Çalmayı hemen keser. Bundan sonra yazılan ses korunur.
-  void flush() { endPending_ = false; fadeReq_ = false; flushTo_ = head_; flushReq_ = true; }
+  void flush() { endPending_ = false; fadeReq_ = false; flushTo_ = head_; flushReq_ = true; hold_ = false; }
   // Çalmayı fadeSamples örnek boyunca yumuşakça sönümlendirip durdurur; o ana kadar birikmiş
   // eski sesin kalanı atılır, sonrasında yazılan yeni ses korunur (2.9.25).
   void softFlush(size_t fadeSamples) {
@@ -53,8 +54,13 @@ class PlayEngine {
     fadeStop_ = head_;
     fadeSamples_ = fadeSamples;
     fadeReq_ = true;
+    hold_ = false;
   }
-  bool isActive() const { return active_ && !fadeReq_ && !fadingOut_; }
+  // Bekletme (2.9.39): çalma yumuşakça susar ama ses atılmaz; yazılan yeni ses arkasına birikir. resume() kaldığı
+  // yerden, sönümlenen kısmı da yeniden vererek sürdürür; flush() ya da softFlush() bekletileni atar.
+  void hold(size_t fadeSamples) { if (ring_) { holdSamples_ = fadeSamples; hold_ = true; } }
+  void resume() { hold_ = false; }
+  bool isActive() const { return active_ && !fadeReq_ && !fadingOut_ && !hold_; }
   // "Bu cevabın sesi tamam": tampon boşalınca bitiş olayı üretilir.
   void markEnd() { endPending_ = true; }
 
@@ -64,6 +70,8 @@ class PlayEngine {
   }
   // Çalmaya başlamadan (ve her "ses yetişmedi"den sonra) biriktirilecek ses. Çalarken değiştirilebilir.
   void setPrebuf(size_t bytes) { prebuf_ = bytes & ~(size_t)1; }
+  // Cevabın ortasında tampon boşalınca sürmek için gereken ses (0 = ön tampon kadar) (2.9.41)
+  void setYeniden(size_t bytes) { yeniden_ = bytes & ~(size_t)1; }
   uint32_t overflowCount() const { return overflow_; }
   // Çalarken tamponun boşaldığı (ses yetişmediği) an sayısı. Sesi gerçek zamanlı yollayan
   // sağlayıcıda ağ gecikmesinin göstergesi; her cevabın doğal bitişi de bir kez sayılır.
@@ -82,10 +90,12 @@ class PlayEngine {
       flushReq_ = false;
       fadeReq_ = false;
       fadingOut_ = false;
+      fadeHold_ = held_ = false;
       playing_ = false;
       if (active_) { active_ = false; evEnd_ = true; }
     } else if (fadeReq_) {
       fadeReq_ = false;
+      fadeHold_ = held_ = false;
       size_t stop = fadeStop_;
       size_t t = tail_;
       size_t oldAvail = stop >= t ? stop - t : cap_ - t + stop;
@@ -101,6 +111,25 @@ class PlayEngine {
         fadingOut_ = false;
         if (active_) { active_ = false; evEnd_ = true; }
       }
+    } else if (hold_ && !held_ && !fadingOut_) {
+      size_t t = tail_, availSmp = count() / 2;
+      if (playing_ && availSmp > 0 && holdSamples_ > 0) {
+        fadeOutRem_ = holdSamples_ < availSmp ? holdSamples_ : availSmp;
+        fadeOutDen_ = fadeOutRem_;
+        // Sönümlenen kısım devamda baştan verilir. Tampon dolmak üzereyse geri sarılmaz: yazan üstüne yazmış olabilir.
+        fadeOutTarget_ = count() + 48000 < cap_ ? t : (t + fadeOutRem_ * 2) % cap_;
+        fadingOut_ = fadeHold_ = true;
+      } else {
+        held_ = true;
+        playing_ = false;
+      }
+    } else if (held_ && !hold_) {
+      held_ = false;                       // devam: aşağıda ön tampon doluysa yumuşak girişle başlar
+    }
+    if (held_) {
+      lastDataMs_ = nowMs;
+      memset(stereoOut, 0, (size_t)block_ * 2 * sizeof(int16_t));
+      return 0;
     }
 
     if (fadingOut_) {
@@ -133,7 +162,8 @@ class PlayEngine {
         playing_ = false;
         rampLeft_ = 0;
         lastOut_ = 0;
-        if (active_) { active_ = false; evEnd_ = true; }
+        if (fadeHold_) { fadeHold_ = false; held_ = true; lastDataMs_ = nowMs; }
+        else if (active_) { active_ = false; evEnd_ = true; }
       }
       return peak;
     }
@@ -148,7 +178,8 @@ class PlayEngine {
       active_ = false;
       evEnd_ = true;
     } else if (!playing_) {
-      if (avail >= prebuf_ || (ep && avail > 0)) {
+      size_t esik = active_ && yeniden_ && yeniden_ < prebuf_ ? (size_t)yeniden_ : (size_t)prebuf_;
+      if (avail >= esik || (ep && avail > 0)) {
         playing_ = true;
         fadePos_ = 0;                    // her yeniden başlayışta yumuşak giriş
         if (!active_) { active_ = true; evStart_ = true; }
@@ -207,15 +238,17 @@ class PlayEngine {
   size_t cap_ = 0;
   volatile size_t prebuf_ = 0;
   int block_ = 0;
-  volatile size_t head_ = 0, tail_ = 0, flushTo_ = 0, fadeStop_ = 0, fadeSamples_ = 0;
+  volatile size_t head_ = 0, tail_ = 0, flushTo_ = 0, fadeStop_ = 0, fadeSamples_ = 0, holdSamples_ = 0;
+  volatile bool hold_ = false;
   volatile bool flushReq_ = false, fadeReq_ = false, endPending_ = false;
   volatile bool evStart_ = false, evEnd_ = false;
   volatile uint32_t overflow_ = 0, underrun_ = 0;
   volatile int32_t gain_ = 32768;
   // yalnızca okuyan tarafın durumu
-  bool playing_ = false, active_ = false, fadingOut_ = false;
+  bool playing_ = false, active_ = false, fadingOut_ = false, fadeHold_ = false, held_ = false;
   size_t fadeOutRem_ = 0, fadeOutDen_ = 1, fadeOutTarget_ = 0;
   int fadePos_ = 0, rampLeft_ = 0;
   int16_t lastOut_ = 0;
   uint32_t lastDataMs_ = 0;
+  volatile size_t yeniden_ = 0;
 };

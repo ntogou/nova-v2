@@ -101,10 +101,14 @@ bool notOturumBitti() {
   if (yeterli && psLazy(bekleyen, KONUSMA_CAP)) {
     if (bekliyor) {                              // öncekisi işlenmeden yenisi geldi: arkasına eklenir
       size_t a = strlen(bekleyen);
-      size_t yer = KONUSMA_CAP - 1 - a;
-      size_t n = konusmaN < yer ? konusmaN : yer;
-      memcpy(bekleyen + a, konusma, n);
-      bekleyen[a + n] = 0;
+      if (a + konusmaN >= KONUSMA_CAP) {         // sığmıyor: yeni konuşma değil, bekleyenin en eski satırları atılır (2.9.40)
+        size_t at = a + konusmaN - (KONUSMA_CAP - 1);
+        const char *nl = (const char *)memchr(bekleyen + at, '\n', a - at);
+        at = nl ? (size_t)(nl - bekleyen) + 1 : a;
+        memmove(bekleyen, bekleyen + at, a - at);
+        a -= at;
+      }
+      memcpy(bekleyen + a, konusma, konusmaN + 1);
     } else {
       memcpy(bekleyen, konusma, konusmaN + 1);
     }
@@ -118,6 +122,9 @@ bool notOturumBitti() {
 }
 
 bool notBekliyor() { return bekliyor; }
+#ifdef NOVA_HOST_TEST
+const char *notBekleyenMetin() { return bekleyen ? bekleyen : ""; }
+#endif
 
 size_t notIstekGovdesi(const char *model, const char *notlar, const char *konusmaYazi, char *out, size_t cap) {
   size_t o = 0;
@@ -176,7 +183,11 @@ int notCevabiUygula(const char *json, size_t len, int32_t ymd, char *rapor, size
   JsonArray silinecek = g["sil"], eklenecek = g["ekle"];
   for (JsonVariant s : silinecek) {
     const char *q = s | "";
-    if (!*q) continue;
+    // Yalnızca "#numara" (2.9.39): "hepsi" ya da bir kelime birden çok notu silebiliyordu; onu yalnız kullanıcı isteyebilir
+    const char *r = q;
+    if (*r++ != '#' || !*r) continue;
+    while (*r >= '0' && *r <= '9') r++;
+    if (*r) continue;
     if (hafiza::unut(q, msg, sizeof(msg)) > 0) {
       sayi++;
       int n = snprintf(rapor + o, cap - o, "%s%s", o ? "; " : "", msg);
@@ -217,6 +228,7 @@ bool notCikar(int32_t ymd, char *rapor, size_t cap) {
                        hata, sizeof(hata));
   if (kod < 0) {
     snprintf(rapor, cap, "%s", hata);
+    if (httpsKesildi()) return false;                        // deneme sayılmaz
     if (++deneme >= 3) { bekliyor = false; return true; }    // üç denemede olmadı: bu konuşmadan vazgeç
     return false;
   }

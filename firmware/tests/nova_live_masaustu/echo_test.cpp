@@ -6,6 +6,9 @@
 #include "echo_math.h"
 #include "resample.h"
 #include "seskayit.h"
+#include "loudness.h"
+#include <algorithm>
+#include <vector>
 
 static int fails = 0;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("  !! BASARISIZ (%s:%d): ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -93,43 +96,6 @@ int main() {
     CHECK(h.decide(4000, 4000 * 0.155f), "ardisik ikinci parca kapiyi acmadi");
   }
 
-  printf("== 3c) ses kısma adayı: Nova tek başına konuşurken nadiren, kullanıcı başlarken hemen (2.8.7; 2.8.8'de 4 dB / 3 parça)\n");
-  {
-    echomath::EchoGate h;
-    h.set(-30.0f, 8.0f, 8);
-    unsigned sd = 777;
-    auto jit = [&]() { sd = sd * 1103515245u + 12345u; return ((sd >> 16) % 600) / 100.0f - 3.0f; };
-    for (int i = 0; i < 300; i++) h.decide(4000, 4000 * powf(10.0f, (-15.0f + jit()) / 20.0f));   // öğrenme
-    int yanlis = 0;
-    for (int i = 0; i < 600; i++) {                      // 20 sn Nova tek başına
-      h.decide(4000, 4000 * powf(10.0f, (-15.0f + jit()) / 20.0f));
-      yanlis += h.candidate;
-    }
-    printf("   Nova tek başınayken aday parça %d/600\n", yanlis);
-    CHECK(yanlis <= 6, "Nova kendi sesiyle sik kisma adayi: %d/600", yanlis);
-    // kullanıcı eşiğin ~2,5 dB altında konuşmaya başlıyor (kapı açılmaz ama yakın): 3. parçada aday
-    printf("   eşik %.1f dB, aday sınırı %.1f dB\n", h.thresholdDb(), h.thresholdDb() + 20 * log10f(h.duckFrac));
-    float kul = h.thresholdDb() - 2.5f;
-    int ilk = -1;
-    for (int i = 0; i < 6; i++) {
-      h.decide(4000, 4000 * powf(10.0f, kul / 20.0f));
-      if (h.candidate && ilk < 0) ilk = i;
-    }
-    CHECK(ilk == 2, "kullanici baslarken aday %d. parcada (2 olmali)", ilk);
-    // yankıdaki kısa patlama (2 parça, eşiğin 2 dB altı) aday değil
-    for (int i = 0; i < 20; i++) h.decide(4000, 4000 * powf(10.0f, -15.0f / 20.0f));
-    float pat = h.thresholdDb() - 2.0f;
-    bool aday = false;
-    for (int i = 0; i < 2; i++) { h.decide(4000, 4000 * powf(10.0f, pat / 20.0f)); aday |= h.candidate; }
-    CHECK(!aday, "2 parcalik yanki patlamasi kismayi tetikledi");
-    echomath::DuckGain d;
-    float g1 = d.step(0.316f), g2 = d.step(0.316f);
-    CHECK(g1 < 0.7f && g2 <= 0.32f, "kisma yavas: %.2f %.2f", g1, g2);
-    int adim = 0;
-    while (d.g < 0.999f && adim < 50) { d.step(1.0f); adim++; }
-    CHECK(adim >= 8 && adim <= 12, "geri acilma %d blok (~10)", adim);
-  }
-
   printf("== 3e) net söz (2.9.16): Nova tek başına ve sızan yankıda hiç, kullanıcının net sözünde 3. parçada\n");
   {
     echomath::EchoGate h;
@@ -184,6 +150,21 @@ int main() {
     int yanlis = 0;
     for (int i = 0; i < 300; i++) yanlis += h.decide(4000, 4000 * powf(10.0f, (-15.0f + jit()) / 20.0f));
     CHECK(yanlis <= 6, "Nova tek basina konusurken kapi acik: %d/300", yanlis);
+  }
+
+  printf("== 3f) ses açılınca / yer değişince kapı yeniden öğrenir (2.9.41; 28 Aralık kaydı: %%80'den %%100'e, kapı 60 sn açık kaldı)\n");
+  for (int kip = 0; kip < 2; kip++) {                       // 0: ses ayarı haber verir, 1: haber yok (raf, pil)
+    echomath::EchoGate h;
+    h.set(-49.0f, 8.0f, 8);
+    unsigned sd = 777;
+    auto jit = [&]() { sd = sd * 1103515245u + 12345u; return ((sd >> 16) % 800) / 100.0f - 4.0f; };
+    for (int i = 0; i < 900; i++) h.decide(3000, 3000 * powf(10.0f, (-45.0f + jit()) / 20.0f));
+    h.liveDb = -45.0f;                                      // en kötü hal: çok aşağıda öğrenilmiş
+    if (kip == 0) h.yenidenOgren();
+    int acik = 0;
+    for (int i = 0; i < 400; i++) { bool o = h.decide(4500, 4500 * powf(10.0f, (-20.0f + jit()) / 20.0f)); if (i >= 200) acik += o; }
+    printf("   kip %d: 6 sn sonra açık %d/200, canlı %.1f dB\n", kip, acik, h.liveDb);
+    CHECK(acik <= 20, "kip %d: Nova tek basina konusurken kapi hala acik: %d/200", kip, acik);
   }
 
   printf("== 4) 24 -> 16 kHz indirici: 1 kHz geçer, 10 kHz (16 kHz'te katlanırdı) süzülür, blok sınırında süreklilik\n");
@@ -420,6 +401,60 @@ int main() {
     for (int k = 0; k < 40; k++) { g.decide(0, 0); c.adim(g.refEnv > g.farMin, g.net, g.netRun, 0, g.esik, P); }
     CHECK(c.sozMs == 0, "Nova sustuktan sonra sayac %u", c.sozMs);
     CHECK(e > 0, "esik hic yazilmadi");
+  }
+
+  printf("== 9) hoparlör tavanı (2.9.41): %%100'de tepe %%80'inkini geçmez, gürlük kaybı küçük\n");
+  {
+    auto cal = [](float vol, float outMax, float genlik, float &tepe) {
+      Loudness l;
+      l.setup(24000.0f, 150.0f, 14.0f, 0.7079f, 3.0f, 100.0f);
+      l.setVolume(vol);
+      l.setOutMax(outMax);
+      double e = 0; tepe = 0;
+      for (int i = 0; i < 48000; i++) {                       // konuşmaya benzer: 180 Hz'in katları, hece zarfı
+        float t = i / 24000.0f, s = 0;
+        for (int k = 1; k <= 12; k++) s += sinf(2 * (float)M_PI * 180.0f * k * t) / k;
+        int16_t x = (int16_t)(genlik * s * (0.55f - 0.45f * cosf(2 * (float)M_PI * 4.0f * t))), y;
+        l.process(&x, &y, 1);
+        if (i < 2400) continue;
+        if (abs(y) > tepe) tepe = abs(y);
+        e += (double)y * y;
+      }
+      return (float)(10 * log10(e / 45600));
+    };
+    float t100, t100k, t80, t80k, tk0, tk1;
+    float r100 = cal(1.0f, 1.0f, 6000, t100), r100k = cal(1.0f, 0.45f, 6000, t100k);
+    float r80 = cal(0.64f, 1.0f, 6000, t80), r80k = cal(0.64f, 0.45f, 6000, t80k);
+    float k0 = cal(1.0f, 1.0f, 300, tk0), k1 = cal(1.0f, 0.45f, 300, tk1);
+    printf("   %%100: tepe %.0f -> %.0f, ortalama %+.1f dB | %%80: tepe %.0f -> %.0f, ortalama %+.1f dB\n", t100, t100k, r100k - r100, t80, t80k, r80k - r80);
+    CHECK(t100 > 20000, "deney sinyali tavana varmiyor: %.0f", t100);
+    CHECK(t100k <= 0.451f * 32767, "%%100 tepe %.0f", t100k);
+    CHECK(r100k - r100 > -2.0f, "gurluk kaybi %.1f dB", r100k - r100);
+    CHECK(r80k - r80 > -0.4f, "%%80'de ses degisti: %.1f dB", r80k - r80);
+    CHECK(k0 == k1 && tk0 == tk1, "kisik ses degisti");
+  }
+
+  printf("== 10) 'a' ölçümünün ses kademeleri (2.9.41)\n");
+  {
+    using echomath::SesKademe;
+    const SesKademe bozuk[4] = {{60, true, -18, 22, 12}, {80, true, -14, 24, 13}, {90, true, -12, 21, 9.5f}, {100, true, -10, 15, 4}};
+    CHECK(echomath::temizSes(bozuk, 4) == 90, "bozulan ses: %d", echomath::temizSes(bozuk, 4));
+    const SesKademe duz[4] = {{60, true, -18, 17, 9}, {80, true, -14, 21, 12}, {90, true, -12, 22, 13}, {100, true, -10, 22, 12}};
+    CHECK(echomath::temizSes(duz, 4) == 100, "bozulmayan ses: %d", echomath::temizSes(duz, 4));
+    const SesKademe tiz[4] = {{60, true, -18, 22, 13}, {80, true, -14, 22, 6}, {90, true, -12, 22, 13}, {100, true, -10, 22, 13}};
+    CHECK(echomath::temizSes(tiz, 4) == 60, "yalniz 1 kHz ustu bozuldu, sonrasi sayilmaz: %d", echomath::temizSes(tiz, 4));
+    const SesKademe eksik[4] = {{60, true, -18, 22, 13}, {80, false, -14, 22, 13}, {90, true, -12, 22, 13}, {100, true, -10, 22, 13}};
+    CHECK(echomath::temizSes(eksik, 4) == 60, "olculmeyen kademe gecildi");
+    // Deneme sesi GPT-Live'ın seviyesinde ve konuşmaya benzer: enerjisinin çoğu 1 kHz altında, tepesi ortalamanın çok üstünde
+    echomath::DenemeSesi d;
+    std::vector<int16_t> s(24000 * 3);
+    double e = 0, ust = 0; int tepe = 0; float lp = 0;
+    for (auto &v : s) { v = d.sonraki(); e += (double)v * v; tepe = std::max(tepe, abs(v)); lp += 0.23f * (v - lp); ust += (v - lp) * (double)(v - lp); }
+    float ort = 10 * log10(e / s.size() / (32768.0 * 32768.0)), tp = 20 * log10(tepe / 32768.0);
+    printf("   ortalama %.1f dBFS, tepe %.1f dBFS, tiz payı %.0f%%\n", ort, tp, 100 * ust / e);
+    CHECK(ort > -28 && ort < -21, "deneme sesinin ortalamasi %.1f dBFS", ort);
+    CHECK(tp < -2 && tp - ort > 12, "deneme sesinin tepesi %.1f dBFS", tp);
+    CHECK(ust / e > 0.05 && ust / e < 0.6, "tiz payi %.2f", ust / e);
   }
 
   printf("\nSONUC: %s (%d hata)\n", fails ? "BASARISIZ" : "GECTI", fails);

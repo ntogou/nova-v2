@@ -37,9 +37,8 @@ class WsClient {
   uint8_t *txPayload() { return tx_ + kTxHead; }
   size_t txPayloadCap() const { return txCap_ - kTxHead; }
   bool send(uint8_t opcode, size_t len);
-  // Ping yollar ve pong gelince gidiş-dönüş süresini (rtt) ölçer. Önceki ping 10 sn'dir cevapsızsa kayıp sayılır.
+  // Ping yollar ve pong gelince gidiş-dönüş süresini (rtt) ölçer. Önceki ping cevapsızken yenisi gönderilmez; 10 sn'yi geçerse bir kez kayıp sayılır.
   bool ping();
-  bool pingPending() const { return pingSentAt_ != 0; }
   uint32_t pingAge() const { return pingSentAt_ && now_ ? now_() - pingSentAt_ : 0; }   // cevapsız pingin yaşı (ms)
 
   // Alma: 1 = tam bir mesaj hazır (msg/msgLen), 0 = henüz yok, -1 = kapandı.
@@ -68,6 +67,7 @@ class WsClient {
   void frameDone();
 
   uint32_t pingSentAt_ = 0;
+  bool pingGec_ = false;               // bekleyen ping 10 sn'yi geçti, sayıldı
   WsTransport *t_ = nullptr;
   uint8_t *rx_ = nullptr, *tx_ = nullptr;
   size_t rxCap_ = 0, txCap_ = 0;

@@ -2,6 +2,7 @@
 #pragma once
 #include <Arduino.h>
 #include "config.h"
+#include "echo_math.h"
 
 #define MIC_FRAME_BYTES (MIC_FRAME_SAMPLES * 2)
 
@@ -10,11 +11,16 @@ void audioStop();           // OTA / uyku öncesi her şeyi durdurur
 
 // Mikrofon: 16 kHz mono int16 çerçeve. Çerçeve hazırsa true döner.
 bool micReadFrame(uint8_t *out /* MIC_FRAME_BYTES */);
+// Ön kayıt (2.9.37): derinken mikrofon kuyruğu ON_KAYIT_MS'lik sesi tutar (bağlantı kurulurken ağ görevi
+// saniyelerce okuyamaz); değilken 6 çerçeve (480 ms), fazlasında en eski atılır.
+void micDerinKuyruk(bool derin);
 
 // Hoparlör: 24 kHz mono int16 PCM
 size_t spkWrite(const uint8_t *data, size_t len);   // tampona ekler
 void   spkFlush();          // çalmayı hemen keser
 void   spkSoftFlush(int fadeMs);   // çalmayı yumuşakça sönümlendirip keser (2.9.25)
+void   spkHold(int fadeMs);    // yumuşakça susar, sesi atmaz (2.9.39); spkResume kaldığı yerden sürdürür, spkFlush atar
+void   spkResume();
 void   spkMarkEnd();        // "bu cevabın sesi bitti" işareti
 void   spkSetVolume(int percent);
 int    spkGetVolume();
@@ -43,23 +49,14 @@ enum MicState : uint8_t {
 uint8_t micDiag();
 const char *micDiagText();
 void micRetest();           // öz-testi yeniden çalıştırır (Serial'de "m")
-// Mikrofon saatinin hızı (16000 ya da 8000; 8000'de ses yazılımda 16 kHz'e tamamlanır) ve saat
-// hatlarının sürüş gücü (0 en zayıf - 3 en güçlü). Saat yeniden başlatılarak uygulanır. Karşılaştırma testi için.
-void micSetConfig(int hz, int drive);
-int  micClockHz();
-int  micGetDrive();
-void micAutoTest(bool on);     // false: karşılaştırma testi sürüyor; kesinti uyarıları susar
 // Açılıştan beri: 250 ms'lik pencere sayısı, sol / sağ mikrofonun canlı olduğu pencere sayısı, kesinti sayısı.
 void micHealth(uint32_t *windows, uint32_t *left, uint32_t *right, uint32_t *outages);
-int  micInUse();            // 0 = iki mikrofonun ortalaması, 1 = yalnız sol, 2 = yalnız sağ
 // Canlı izleme: hüküm çalışırken de güncellenir (temassız eklem gidip gelebilir).
 bool micAlive(int ch);      // 0 = sol, 1 = sağ: son 250 ms'de gerçek mikrofon verisi var mı
 int  micChangePct(int ch);  // örneklerin yüzde kaçı bir öncekinden farklı (canlı mikrofonda ~%99)
 
 // Arayüz ve durum raporu için seviyeler (0-32767)
-uint16_t micLevel();
 uint16_t spkLevel();
-uint32_t echoDuckEvents();     // açılıştan beri net sözle kısma sayısı (2.9.16)
 uint32_t echoNetSince();       // net sözün en son başladığı an (millis, 0 = hiç), 2.9.19 ölçüm
 uint32_t echoNetHeldMs();      // Nova konuşurken birikmiş net konuşma süresi (ms, 2.9.25)
 uint16_t micLevelLeft();    // son 1 saniyenin ortalaması
@@ -81,9 +78,11 @@ struct EchoCal {
   float quality;            // çapraz ilinti tepesi / ortalama
   float ambientDb, echoDb;  // hışırtı yokken ve varken mikrofon seviyesi (dBFS)
   Run run[3];               // NLP güçlü, normal, kapalı (yalnızca doğrusal)
+  echomath::SesKademe kademe[4];   // 2.9.41: konuşmaya benzer sesle %60, 80, 90, 100
+  int temizSes;             // bozulmanın başlamadığı en yüksek ses ayarı (0: ölçülmedi)
   char err[96];
 };
-bool echoMeasure(EchoCal &r);                       // ~6 sn sürer; oturum kapalıyken, ana döngüden
+bool echoMeasure(EchoCal &r, bool kademeli);         // ~8 sn, kademeli ~30 sn sürer; oturum kapalıyken, ana döngüden
 const char *echoRunName(const EchoCal::Run &run);
 void echoSetCalibration(int delaySamples, const float residByNlp[4]);   // açılışta kayıtlı ölçümden ([nlp])
 void echoSetNlp(int nlp);                           // 0 normal, 1 güçlü, 3 kapalı; sonraki kurulumda geçerli

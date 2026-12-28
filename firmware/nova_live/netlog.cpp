@@ -1,5 +1,6 @@
 #include "netlog.h"
 #include "utf8kopya.h"
+#include "psbuf.h"
 #include <WiFi.h>
 #include <WebServer.h>
 #include <ArduinoOTA.h>
@@ -407,6 +408,23 @@ void handleEesKayit() {
   heap_caps_free(b);
 }
 
+void handleHiz() {
+  if (!auth()) return;
+  static char *b = nullptr;                      // PSRAM
+  size_t n = panel.hiz && psLazy(b, 4096) ? panel.hiz(b, 4096) : 0;
+  server.sendHeader("Cache-Control", "no-store");
+  if (!n) { server.send(503, "text/plain; charset=utf-8", "ölçüm yok"); return; }
+  server.send_P(200, "application/json; charset=utf-8", b, n);
+}
+// Anahtar yalnızca POST gövdesinde gelir (adreste değil: tarayıcı geçmişine girmesin)
+void handleAnahtar() {
+  if (!auth() || !sayfadan()) return;
+  char out[160] = "bu derlemede yok";
+  String a = server.arg("a");
+  a.trim();
+  bool ok = panel.anahtar && panel.anahtar(a.c_str(), out, sizeof(out));
+  server.send(ok ? 200 : 400, "text/plain; charset=utf-8", out);
+}
 void handleEesDurum() {
   if (!auth()) return;
   char b[768];
@@ -661,6 +679,8 @@ void netStart(const NetOtaHooks &hooks) {
   server.on("/say", handleSay);
   server.on("/durum", handleDurum);
   server.on("/arac", handleArac);
+  server.on("/hiz", handleHiz);
+  server.on("/anahtar", HTTP_POST, handleAnahtar);
   server.on("/kayit.wav", handleKayit);
   server.on("/uyanma.wav", handleOrnek);
   server.on("/update", HTTP_POST, handleUpdateDone, handleUpload);
